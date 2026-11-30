@@ -17,6 +17,7 @@
 | 工具分页 | 匹配 `mcp__*` 的工具默认不在会话可见面上，用 `tool_activate` 按需拉回（LRU 上限 3） |
 | 自带注册器 | 插件激活时把 `presets/qingyu/` 注册进 harness 的 agent-preset registry，**不用手抄任何插件行到 profile** |
 | 工作区指令 | 自己声明 `agent-instructions` 行：`.git` 项目根到会话 cwd 的每层 `AGENTS.md`/`CLAUDE.md`（含 `.local.md`）+ 用户全局 `~/.dsh/AGENTS.md`，按 `instructionsMaxBytes` 分链预算 |
+| 文件工具 | 自己声明 `tool-fs` + `tool-fs-search` 行：`read` / `write` / `edit` / `glob` / `grep` / **`read_image`**。Web bundle 会在 host scope 关掉这两行，不自行声明的话 web profile 的会话**没有任何文件工具**（连图片都读不了） |
 
 实测（同一任务、同一 profile，仅换预设）：系统提示 **62,750 → 26,505 字符（42.2%）**，
 线上工具条数 **23 → 1（4.3%）**，单次任务总 token **38,164 → 17,758（46.5%）**。
