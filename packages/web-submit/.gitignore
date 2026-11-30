@@ -1,0 +1,27 @@
+node_modules/
+*.log
+
+# Go 版 shim 的构建产物（32M，随 release 分发，不入库）
+dist/
+
+# ── 内部产物：绝不进公开仓 ──
+# 任务书 / 施工文档（含本机路径、主机名、内网 IP、内部流程名）
+docs/dsh-*.md
+docs/*prompt*.md
+docs/*-prompt.md
+docs/*-plan-*.md
+
+# dsh 运行时工作副产物
+log/
+.dsh-*
+.dispatch-dump/
+.dump-config*.yml
+report/
+evidence/
+runs/
+
+# dsh 会话约束文件：本仓是公开仓，一律不入库
+AGENTS.md
+CLAUDE.md
+.dsh-chat-session
+__pycache__/

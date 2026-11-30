@@ -1,0 +1,43 @@
+{
+  "name": "dsh-agent-preset-qingyu",
+  "version": "0.3.1",
+  "description": "A token-lean dsh agent preset: one short generic persona as the whole system prompt, one tool presentation per session, and per-session tool restriction for high-fan-out families. The host half registers the bundled preset into the harness agent-preset registry at activation, so nothing is hand-copied into a profile patch and nothing is written into the harness home.",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "lib",
+    "presets",
+    "cordis.patch.yml",
+    "README.md",
+    "CHANGELOG.md",
+    "locale"
+  ],
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "agent-preset",
+    "persona"
+  ],
+  "license": "MIT",
+  "peerDependencies": {
+    "@deepseek-ai/dsh": ">=0.2.2-rc.1"
+  },
+  "dsh": {
+    "engines": {
+      "dsh": ">=0.2.2-rc.1"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

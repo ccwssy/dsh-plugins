@@ -1,0 +1,2 @@
+# dsh 会话指针是运行时产物，不进版本库
+.dsh-chat-session

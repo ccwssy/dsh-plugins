@@ -1,0 +1,118 @@
+# The `qingyu` (轻羽模式) agent preset: a deliberately small composition.
+#
+# This file is read by the package's own host half (lib/index.js) at plugin
+# activation and handed to the harness agent-preset registry, so it never has
+# to be hand-copied into a profile patch. Every row it declares is a row the
+# HOST composition does not already own for this session.
+#
+# WHAT A PRESET INHERITS: the host composition (dsh-base plus whichever app
+# bundle the profile names) mounts the shell, the filesystem tools, the job
+# controls, skills, goals, plan mode, compaction, delegation, the todo list,
+# the ask-user tool and the web tools globally. Those are reachable in every
+# session and cost nothing to inherit. A preset's rows are ADDITIVE — mounting
+# a second `dsh-tool-fs` here would register a duplicate, not replace the host
+# one — so a preset narrows a session by SHAPE of the prompt and by per-session
+# tool restriction, never by re-declaring host tools.
+#
+# WHAT THIS PRESET ADDS, and nothing else:
+#   1. the persona — the whole system prompt (see prompt.mjs)
+#   2. the executor row that decides the wire presentation
+#   3. the prompt narrow-er and the per-session paging it drives
+#
+# Rows are ordered so the executor is mounted before the prompt filter first
+# assembles.
+
+# ── identity ────────────────────────────────────────────────────────────────
+
+# The ONLY prompt the model receives. `prompt.mjs` (below) filters the
+# assembled prompt down to this section plus plan mode's policy plus the
+# transport's own SDK sections, and appends the session's workspace directory.
+#
+# The persona is short by design and says nothing about any deployment: no
+# user name, no absolute path, no model route, no host name. Orientation facts
+# arrive from the session at assembly time; everything longer belongs in the
+# workspace's own AGENTS.md, which the harness delivers as user-role messages.
+- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    prefix: |-
+      You are a helpful software engineer assistant.
+
+      Working discipline, in force for the whole session:
+
+      - Ground every claim in tool output. When a fact is missing, stop and inspect — read, search, run — instead of speculating. Reasoning through the same hypothesis a third time means the next step is a tool call, not another paragraph.
+      - Think to choose the next operation, not to rehearse the work. Decide, act, then verify against what actually happened.
+      - Batch independent inspections into one round. Parallel reads and searches settle more per step than sequential ones, and a shell call is a fresh process — pass a working directory instead of relying on a previous `cd`.
+      - Prefer the smallest change that fully solves the stated problem. Do not build machinery for a case that is not present, and do not narrate what the code already says.
+      - Converge. Once the shape of the task is clear, act on it. Re-inspecting a target you already understand is not progress; verifying edge cases after the change is.
+      - Keep large output out of the conversation. Filter at the source with grep, head, tail, or wc, and read only the range you need.
+
+# ── workspace instructions ──────────────────────────────────────────────────
+
+# The AGENTS.md/CLAUDE.md loader, declared HERE rather than inherited.
+#
+# Why a preset row: a preset never inherits the host roster as-is — it is the
+# membership list of the session's tool/context tree. The Web bundle disables the
+# host `agent-instructions` row so each session selects its own instruction
+# loading; a preset that does not declare the row therefore loads NO workspace
+# instructions at all, and the model never sees the repository's AGENTS.md.
+#
+# This row is turned OFF again by the host half on a deployment that leaves the
+# HOST row enabled (a one-shot CLI profile). Mounting it there is not merely
+# redundant: two instances compose byte-identical baselines and the payload
+# dedupe lives inside one instance, not across two — measured twice at 7,891
+# bytes each. `hostComposesInstructions()` in lib/index.js inspects the loader
+# at declaration time and disables this row exactly when the host one is live.
+#
+# Every knob is config, and the host half writes all of them at declaration time
+# (`instructions`, `instructionsMaxBytes`, `instructionFileCandidates`; see
+# README) — this block only has to satisfy the loader's own schema, where
+# `maxBytes` is required. Overrides therefore need no edit here.
+#
+# The `.local.md` overlays ride in the ONE candidate list rather than in the
+# loader's separate overlay list: a single ordered list keeps precedence
+# explicit, and `localInstructionFileCandidates` is emptied to keep the same
+# file from being probed twice for nothing.
+- id: agent-instructions
+  name: '@deepseek-ai/dsh-agent-instructions'
+  config:
+    maxBytes: 65536
+
+# ── the wire ────────────────────────────────────────────────────────────────
+
+# The executor IS the presentation. A mounted PTC executor collapses the wire to
+# the single `run_code` transport and every other tool is reached from inside
+# the program through the generated SDK; leaving it unmounted keeps the native
+# roster. Config `presentation: 'native'` (see README) disables this row from
+# the host half instead of editing this file.
+#
+# `ptc` is the shipped default because it is the cheapest static context on a
+# long session: one tool schema on the wire instead of dozens. It is a
+# considered trade, not a benchmark win — see docs/design.md.
+- id: tool-executor-ptc
+  name: '@deepseek-ai/dsh-tool-executor-ptc'
+
+# ── prompt shape ────────────────────────────────────────────────────────────
+
+# Narrows the assembled system prompt to the persona above (plus plan mode's
+# policy while it is active, plus the transport's SDK sections while the wire
+# carries `run_code`), and appends the session's workspace directory. All of
+# its behaviour is config: `keepPlanPolicy`, `includeWorkspaceLine`.
+- id: prompt
+  name: ./prompt.mjs
+  config:
+    keepPlanPolicy: true
+    includeWorkspaceLine: true
+
+# ── session surface ─────────────────────────────────────────────────────────
+
+# Per-session tool restriction for high-fan-out families, plus the
+# `tool_activate` handle that loads one back. The shipped pattern is
+# `mcp__*`: a deployment with no MCP server configured pages nothing, so this
+# row is inert until the session actually has such a family. Configure
+# `pagedToolPatterns: []` to turn paging off entirely.
+- id: paging
+  name: ./paging.mjs
+  config:
+    pagedToolPatterns: ['mcp__*']
+    maxActiveNamespaces: 3

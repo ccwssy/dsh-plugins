@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Turn Guard",
+    "description": "Blocks false completion: when a turn is about to be marked completed but its final step made no tool call, it injects a continuation message and keeps the agent working."
+  }
+}

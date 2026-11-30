@@ -1,0 +1,42 @@
+# ── 内部产物：绝不进公开仓 ──
+AGENTS.md
+CLAUDE.md
+.cursorrules
+.internal/
+
+# 任务书 / 设计施工文档（含本机路径、主机名、内网 IP、内部流程名）
+docs/*-prompt*.md
+docs/*-plan-*.md
+docs/*-deploy-*.md
+docs/*-pitfall-*.md
+docs/*-t[0-9]*-*.md
+packages/*/docs/*-prompt*.md
+packages/*/docs/*-plan-*.md
+
+# 运行产物
+log/
+*.log
+evidence/
+report/
+runs/
+.dsh-*
+.dispatch-dump/
+*.dump.yml
+
+# 依赖与本地配置
+node_modules/
+.venv/
+venv/
+.env
+*.pem
+__pycache__/
+*.pyc
+
+# 构建产物
+*.exe
+dist/
+.tmp/
+
+# 系统垃圾
+.DS_Store
+Thumbs.db

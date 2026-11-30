@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "完工守卫",
+    "description": "堵住假完成：turn 即将判为 completed 但最后一步没有任何 tool call 时，注入续跑消息，强制它继续干活。"
+  }
+}
