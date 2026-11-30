@@ -16,6 +16,11 @@ DeepSeek Harness（dsh）**自研插件**的 monorepo。所有包都是 dsh 生�
 
 三个包都做了插件管理器卡片的中文本地化（`locale/en.json` + `locale/zh.json`）。
 
+> **插件卡片支持双语，预设显示名不支持。** `dsh-agent-preset-registry` 的 `list()`
+> 直接把 `preset.yml` 的 `name` 当字符串传给 UI（`dsh-agent-preset-registry/lib/index.js`），
+> 没有 locale 通道，所以预设选择器里的「青羽模式」在英文界面下仍是中文。
+> 同理，任何非英文预设名都有这个问题，属于 dsh 上游限制，不是本仓可改的。
+
 ## 安装
 
 单仓多包用 pnpm 的 `#path:` 子目录语法，`dsh plugin` 只是 pnpm 转发器所以直接支持：
@@ -68,6 +73,4 @@ git subtree push --prefix=packages/<包名> <外部仓路径> main
 
 ## 相关
 
-- dsh 使用与派工规范：`~/.hermes/skills/devops/dsh-administration/`
-- 全局 AGENTS.md：`~/.dsh/AGENTS.md`
 - 独立进程类 dsh 工具（A2A 桥等）不在本仓

@@ -3,6 +3,17 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)，版本号形如 `x.y.z`（不带 `v` 前缀）。
 「升级后维护」见 `README.md`。
 
+## [0.2.0] - 2026-11-30
+
+- **判定特征词改为可配置，默认覆盖中英文**（通用性修复）。
+  此前 `PROMISE_PATTERN` / `DONE_PATTERN` 是纯中文正则硬编码在源码里，
+  英文或日文用户永远匹配不到，插件对他们完全失效。现在：
+  - 新增 config 项 `promisePattern` / `donePattern`，接受正则源码字符串；
+  - 默认值扩到中英双语（`let me|i will|next i…` / `all done|completed|finished…`）；
+  - 非法正则由 `Config` 拒收并报错，不再静默吞掉；
+  - 修复用户自填 `/g`、`/y` 标志时 `lastIndex` 记忆导致连续调用漏判的隐藏 bug。
+  测试 14 → 17 项。
+
 ## [0.1.1] - 2026-11-30
 
 - **插件管理器卡片显示中文名称与中文说明**（「完工守卫」/ Turn Guard）。

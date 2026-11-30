@@ -68,13 +68,52 @@ test('导出形状符合 loadable 插件契约', () => {
 });
 
 test('Config 同步校验并回退非法值', () => {
-    assert.deepEqual(Config['~standard'].validate({}).value, { enabled: true, maxResume: 1, dryRun: true });
-    assert.deepEqual(Config['~standard'].validate({ enabled: false, maxResume: 3 }).value, { enabled: false, maxResume: 3, dryRun: true });
+    const base = { enabled: true, maxResume: 1, dryRun: true, promisePattern: undefined, donePattern: undefined };
+    assert.deepEqual(Config['~standard'].validate({}).value, base);
+    assert.deepEqual(Config['~standard'].validate({ enabled: false, maxResume: 3 }).value,
+        { ...base, enabled: false, maxResume: 3 });
     assert.equal(Config['~standard'].validate({ enabled: 'yes' }).issues.length, 1);
     assert.equal(Config['~standard'].validate({ maxResume: 99 }).issues.length, 1);
-    assert.deepEqual(resolveConfig({ maxResume: -1 }), { enabled: true, maxResume: 1, dryRun: true });
-    assert.deepEqual(resolveConfig({ maxResume: 0 }), { enabled: true, maxResume: 0, dryRun: true });
+    assert.deepEqual(resolveConfig({ maxResume: -1 }), base);
+    assert.deepEqual(resolveConfig({ maxResume: 0 }), { ...base, maxResume: 0 });
     assert.equal(Config['~standard'].validate({ dryRun: 'no' }).issues.length, 1);
+});
+
+test('判定特征词可配置：默认覆盖中英文，自填正则生效', () => {
+    // 默认值必须中英文都能命中 —— 写死单一语言就是不通用
+    assert.equal(readAssistantRecord(assistantEvent({
+        turn: 1, step: 2, blocks: [{ type: 'text', text: 'Let me check the file first.' }],
+    })).hasPromise, true);
+    assert.equal(readAssistantRecord(assistantEvent({
+        turn: 1, step: 2, blocks: [{ type: 'text', text: 'All done, everything passed.' }],
+    })).hasDoneClaim, true);
+    // 自填日语正则
+    const ja = { promisePattern: /これから|次に/ };
+    assert.equal(readAssistantRecord(assistantEvent({
+        turn: 1, step: 2, blocks: [{ type: 'text', text: 'これから修正します。' }],
+    }), ja).hasPromise, true);
+    // 自填正则不该再命中默认词表里、但它自己不包含的词
+    assert.equal(readAssistantRecord(assistantEvent({
+        turn: 1, step: 2, blocks: [{ type: 'text', text: 'Let me check.' }],
+    }), ja).hasPromise, false);
+});
+
+test('带 g 标志的自填正则不会因 lastIndex 漏判', () => {
+    const g = { promisePattern: /let me/gi };
+    for (let i = 0; i < 3; i += 1) {
+        assert.equal(readAssistantRecord(assistantEvent({
+            turn: 1, step: 2, blocks: [{ type: 'text', text: 'let me do it' }],
+        }), g).hasPromise, true, `第 ${i + 1} 次必须仍命中`);
+    }
+});
+
+test('非法正则被 Config 拒收，而不是静默吞掉', () => {
+    assert.equal(Config['~standard'].validate({ promisePattern: '([' }).issues.length, 1);
+    assert.equal(Config['~standard'].validate({ donePattern: 123 }).issues.length, 1);
+    // 合法字符串会被解析成 RegExp
+    const v = Config['~standard'].validate({ promisePattern: 'let me' }).value;
+    assert.ok(v.promisePattern instanceof RegExp);
+    assert.equal(v.promisePattern.test('Let me go'), true);
 });
 
 test('readFinishKind 取流里最后一个 finish', () => {

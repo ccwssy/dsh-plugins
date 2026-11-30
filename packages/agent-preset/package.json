@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-preset-qingyu",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "A token-lean dsh agent preset: one short generic persona as the whole system prompt, one tool presentation per session, and per-session tool restriction for high-fan-out families. The host half registers the bundled preset into the harness agent-preset registry at activation, so nothing is hand-copied into a profile patch and nothing is written into the harness home.",
   "type": "module",
   "main": "lib/index.js",

@@ -95,7 +95,7 @@ Version numbers follow the plugin's own `package.json`. Usage and install: [READ
   (`cannot unmarshal string into Go struct field ... reason of type struct`), and the symptom is
   "status clearly contains turn/end yet the shim waits until timeout". Fix: decode each event's
   `Data` as `json.RawMessage` and dispatch on `type`.
-- Measured (local Linux dsh 0.2.2-rc.5 / homepc Windows 11 with desktop 0.2.2-rc.5, plugin 0.2.11):
+- Measured (Linux dsh 0.2.2-rc.5 / Windows 11 desktop 0.2.2-rc.5, plugin 0.2.11):
   (1) Linux finishes with `exit=0` and the model's final text on stdout;
   (2) Linux `-wait-done` envelope hit exits after **8.1s** with `EXIT=0`, clean stdout;
   (3) Windows without `-base-url` auto-discovers the random port and the task lands with `exit=0`;

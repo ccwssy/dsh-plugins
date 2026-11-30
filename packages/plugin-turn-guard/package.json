@@ -1,6 +1,6 @@
 {
   "name": "dsh-guard-turn-complete",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "堵住 dsh 的假完成：turn 即将判为 completed 但最后一步没有任何 tool call 时，注入续跑消息强制它继续干活。",
   "keywords": [
     "deepseek",
