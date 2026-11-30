@@ -1,0 +1,8 @@
+# dsh-guard-turn-complete bundle patch：向 profile 插入本插件。
+# 安装方式见 README.md（dsh plugin --profile headless add <本目录>）。
+- insert:
+    - id: dsh-guard-turn-complete
+      name: 'dsh-guard-turn-complete'
+      config:
+        enabled: true
+        maxResume: 1

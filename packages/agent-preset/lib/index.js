@@ -1,0 +1,464 @@
+/**
+ * dsh-agent-preset-qingyu — the preset's host half.
+ *
+ * At activation this row DECLARES the bundled `qingyu` agent preset to the
+ * harness agent-preset registry (`ctx.agentPresets.register`), reading the
+ * composition from this package's own `presets/qingyu/` directory and resolving
+ * the preset-local module rows to absolute file URLs. Declare = enabled: the
+ * registry mounts the preset's rows eagerly and hands back a disposer this
+ * plugin owns, so disabling the row (or unloading the fiber) unmounts them.
+ * NOTHING is written into the harness home, and no profile patch has to carry
+ * the composition by hand.
+ *
+ * This is the "self-registering" shape a preset package needs. The alternative
+ * — a profile patch listing the composition inline — forces every installer to
+ * copy rows they do not own into a file that also holds their model routes and
+ * their other plugins, and it cannot be upgraded.
+ *
+ * FAILURE POLICY: the agent-preset registry is deliberately NOT a hard
+ * `inject`. A deployment may compose no preset registry at all, and waiting on
+ * it would then pend this row forever — which, under the host's boot gate,
+ * fails the whole boot rather than one plugin. The row starts, declares when
+ * the registry is there, and recovers through `ctx.inject(['agentPresets'])`
+ * when it arrives later.
+ *
+ * NOTHING ABOUT THIS PACKAGE IS DEPLOYMENT-SPECIFIC: no home directory, no user
+ * name, no absolute path, no model route, no port. The preset directory is
+ * located relative to this module, and the session workspace comes from the
+ * session at assembly time.
+ */
+
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { CompositionError, parseComposition, parsePresetMetadata } from './yaml.mjs'
+
+export { CompositionError }
+
+/** Stable cordis plugin name, used by loader diagnostics. */
+export const name = 'qingyu'
+
+/** The preset id this package declares. Also the directory name. */
+export const PRESET_ID = 'qingyu'
+
+/** The wire presentations this package can ship. */
+export const PRESENTATION_OPTIONS = ['ptc', 'native']
+
+/** Rows the `presentation` setting controls, by their preset row id. */
+const PRESENTATION_ROW_ID = 'tool-executor-ptc'
+
+/** Rows the `pagedToolPatterns` / `maxActiveNamespaces` settings control. */
+const PAGING_ROW_ID = 'paging'
+
+/**
+ * Row that loads the workspace instruction chain (AGENTS.md and friends).
+ * Declared by the preset because the Web bundle disables the host row: a
+ * session's instruction loading follows the preset it selects.
+ */
+const INSTRUCTIONS_ROW_ID = 'agent-instructions'
+
+/** Package the instruction row mounts; also how the Host's own row is recognized. */
+const INSTRUCTIONS_PLUGIN = '@deepseek-ai/dsh-agent-instructions'
+
+/**
+ * Whether one loader entry name mounts the instruction loader.
+ *
+ * Compares against the package specifier, tolerating a subpath export and a
+ * trailing version or query, so `@deepseek-ai/dsh-agent-instructions` and
+ * `@deepseek-ai/dsh-agent-instructions/x` match while a different package that
+ * merely starts with the same characters does not.
+ * @param name - the entry's plugin specifier.
+ * @returns true when the entry mounts this package.
+ */
+function isInstructionsPlugin(name) {
+  if (typeof name !== 'string' || name === INSTRUCTIONS_PLUGIN) return name === INSTRUCTIONS_PLUGIN
+  return name.startsWith(`${INSTRUCTIONS_PLUGIN}/`) || name.startsWith(`${INSTRUCTIONS_PLUGIN}@`)
+}
+
+/** Default byte budget for each instruction chain; matches the harness default. */
+export const DEFAULT_INSTRUCTIONS_MAX_BYTES = 65536
+
+/**
+ * Default instruction file candidates, broad to specific within one directory.
+ * The `.local.md` overlays are part of this list rather than the loader's
+ * separate local-overlay list, so one config key governs the whole order.
+ */
+export const DEFAULT_INSTRUCTION_FILE_CANDIDATES = ['AGENTS.md', 'CLAUDE.md', 'AGENTS.local.md', 'CLAUDE.local.md']
+
+/**
+ * Absolute path of the bundled preset directory: the composition, the display
+ * map, and the preset-local `.mjs` rows this package declares.
+ * @returns the preset directory as a filesystem path.
+ */
+export function bundledPresetDir() {
+  return fileURLToPath(new URL('../presets/qingyu/', import.meta.url))
+}
+
+/**
+ * Rewrite the relative module names of one row list, recursively through the
+ * nested entry lists of group rows, into absolute file URLs.
+ *
+ * A preset directory is read from a package that may be installed anywhere, so
+ * `./prompt.mjs` has to become an absolute URL before the registry mounts it —
+ * the loader resolves a bare relative name against the profile, not against the
+ * preset directory it came from.
+ * @param rows - parsed rows.
+ * @param baseDir - directory a relative row name resolves against.
+ * @returns the rows with relative names absolutized.
+ * @throws {CompositionError} on a group row that does not hold a row list.
+ */
+export function absolutizeRows(rows, baseDir) {
+  return rows.map((row, index) => {
+    const label = `row ${String(index + 1)}`
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+      throw new CompositionError(`${label} is not a plugin row`)
+    }
+    const out = { ...row }
+    const rowName = typeof row.name === 'string' ? row.name : ''
+    if (rowName.startsWith('./') || rowName.startsWith('../')) {
+      out.name = pathToFileURL(join(baseDir, rowName)).href
+    }
+    if (row.group === true) {
+      if (!Array.isArray(row.config)) {
+        throw new CompositionError(`group ${label} must hold a list of plugin rows`)
+      }
+      out.config = absolutizeRows(row.config, baseDir)
+    }
+    return out
+  })
+}
+
+/**
+ * Build the registry declaration of one preset directory.
+ * @param id - preset identity the roster keys the declaration by.
+ * @param dir - absolute preset directory holding `agent.cordis.yml` and `preset.yml`.
+ * @returns the definition to submit to `ctx.agentPresets.register`.
+ * @throws {CompositionError} when either file is missing, unreadable, or unparsable.
+ */
+export function readPresetDefinition(id, dir) {
+  const read = fileName => {
+    try {
+      return readFileSync(join(dir, fileName), 'utf8')
+    } catch (error) {
+      throw new CompositionError(`${fileName} is unreadable: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  return {
+    id,
+    ...parsePresetMetadata(read('preset.yml')),
+    plugins: absolutizeRows(parseComposition(read('agent.cordis.yml')), dir),
+  }
+}
+
+function booleanOption(value, field, fallback) {
+  if (value === undefined || value === null) return fallback
+  if (typeof value !== 'boolean') throw new TypeError(`${name}: ${field} must be a boolean`)
+  return value
+}
+
+function stringOption(value, field, fallback) {
+  if (value === undefined || value === null) return fallback
+  if (typeof value !== 'string' || value.trim() === '') throw new TypeError(`${name}: ${field} must be a non-empty string`)
+  return value
+}
+
+function stringListOption(value, field, fallback) {
+  if (value === undefined || value === null) return fallback
+  if (!Array.isArray(value) || value.some(entry => typeof entry !== 'string' || entry.trim() === '')) {
+    throw new TypeError(`${name}: ${field} must be an array of non-empty strings`)
+  }
+  return value
+}
+
+function positiveIntegerOption(value, field, fallback) {
+  if (value === undefined || value === null) return fallback
+  if (!Number.isInteger(value) || value < 1) throw new TypeError(`${name}: ${field} must be an integer >= 1`)
+  return value
+}
+
+/**
+ * Read one activation field. The Host validates a profile config and hands
+ * volatile fields over as references, so a read goes through `get()`.
+ */
+function readField(field, fallback) {
+  if (field === undefined || field === null) return fallback
+  const value = typeof field.get === 'function' ? field.get() : field
+  return value === undefined ? fallback : value
+}
+
+/**
+ * Resolve the effective settings of one activation.
+ * @param config - the config the Host passed to the activation.
+ * @returns every field resolved against the documented defaults.
+ */
+export function resolveConfig(config) {
+  const presentation = readField(config?.presentation, 'ptc')
+  if (!PRESENTATION_OPTIONS.includes(presentation)) {
+    throw new TypeError(`${name}: presentation must be one of ${JSON.stringify(PRESENTATION_OPTIONS)}`)
+  }
+  return {
+    enabled: booleanOption(readField(config?.enabled, undefined), 'enabled', true),
+    presentation,
+    personaPrefix: stringOption(readField(config?.personaPrefix, undefined), 'personaPrefix', undefined),
+    pagedToolPatterns: stringListOption(readField(config?.pagedToolPatterns, undefined), 'pagedToolPatterns', undefined),
+    maxActiveNamespaces: positiveIntegerOption(readField(config?.maxActiveNamespaces, undefined), 'maxActiveNamespaces', undefined),
+    instructions: booleanOption(readField(config?.instructions, undefined), 'instructions', true),
+    instructionsMaxBytes: positiveIntegerOption(readField(config?.instructionsMaxBytes, undefined), 'instructionsMaxBytes', DEFAULT_INSTRUCTIONS_MAX_BYTES),
+    instructionFileCandidates: stringListOption(readField(config?.instructionFileCandidates, undefined), 'instructionFileCandidates', DEFAULT_INSTRUCTION_FILE_CANDIDATES),
+  }
+}
+
+/**
+ * Whether the Host composition ALREADY mounts the instruction loader and would
+ * therefore deliver the same instruction chain to the same session.
+ *
+ * The two profiles this package ships on differ exactly here: the Web bundle
+ * disables the Host row so each session's preset selects its own instruction
+ * loading, while a one-shot CLI profile leaves it enabled. Declaring the row
+ * unconditionally is correct on the first and delivers every instruction file
+ * twice on the second (measured: two identical 7,891-byte baselines in one
+ * request), so the decision is made from the live tree instead of guessed.
+ *
+ * The whole entry list is present as soon as the loader has parsed the profile —
+ * `disabled` reads the entry's options, not its running fiber — so this
+ * inspection is safe inside a row's own activation, where awaiting the loader
+ * would deadlock on the row being activated.
+ * @param ctx - host plugin context.
+ * @returns true only when an enabled Host row mounts the same plugin.
+ */
+export function hostComposesInstructions(ctx) {
+  let loader
+  try {
+    loader = typeof ctx?.get === 'function' ? ctx.get('loader') : ctx?.loader
+  } catch {
+    return false
+  }
+  if (loader === undefined || typeof loader.entries !== 'function') return false
+  try {
+    for (const entry of loader.entries()) {
+      if (!isInstructionsPlugin(entry?.options?.name)) continue
+      if (!entry.disabled) return true
+    }
+  } catch {
+    // An unreadable tree means the deployment cannot be inspected; declaring the
+    // row is the safe side, since a missing loader delivers nothing at all.
+    return false
+  }
+  return false
+}
+
+/**
+ * Apply the packaged config to the parsed rows.
+ *
+ * Rows are addressed by their `id`, and only a row the composition actually
+ * carries is touched: the overlay narrows what the composition declared, it
+ * never invents a mount the preset did not have. An unset option writes no key
+ * at all, so the row keeps the value the composition declares.
+ * @param rows - the parsed composition rows.
+ * @param values - this activation's effective settings.
+ * @param options - facts about the deployment this declaration lands in.
+ * @param options.hostComposesInstructions - true when the Host row also loads instructions.
+ * @returns a new row list with the overlay applied.
+ */
+export function applyPresetOverrides(rows, values, options = {}) {
+  return rows.map(row => {
+    if (row.id === PRESENTATION_ROW_ID && values.presentation === 'native') {
+      return { ...row, disabled: true }
+    }
+    if (row.id === 'persona' && values.personaPrefix !== undefined) {
+      return { ...row, config: { ...row.config, prefix: values.personaPrefix } }
+    }
+    if (row.id === INSTRUCTIONS_ROW_ID) {
+      if (!values.instructions) {
+        // Undeclared is the only honest way to turn loading off: the row's own
+        // schema requires a budget, and a zero budget would still mount a
+        // loader that watches for files it will never render.
+        return { ...row, disabled: true }
+      }
+      if (options.hostComposesInstructions === true) {
+        // The Host row already delivers this chain to the session. Two instances
+        // compose byte-identical baselines, and the payload identity check that
+        // would collapse them lives inside one instance, not across two.
+        return { ...row, disabled: true }
+      }
+      return {
+        ...row,
+        config: {
+          ...row.config,
+          maxBytes: values.instructionsMaxBytes,
+          instructionFileCandidates: [...values.instructionFileCandidates],
+          // The one candidate list carries the `.local.md` overlays, so the
+          // loader's separate overlay list stays empty rather than probing the
+          // same files twice and deduplicating them on content.
+          localInstructionFileCandidates: [],
+        },
+      }
+    }
+    if (row.id === PAGING_ROW_ID) {
+      const config = { ...row.config }
+      if (values.pagedToolPatterns !== undefined) config.pagedToolPatterns = values.pagedToolPatterns
+      if (values.maxActiveNamespaces !== undefined) config.maxActiveNamespaces = values.maxActiveNamespaces
+      if (values.pagedToolPatterns !== undefined && values.pagedToolPatterns.length === 0) {
+        // An empty pattern list means paging is off: mounting the row would
+        // register an activation tool for a page nothing withholds.
+        return { ...row, disabled: true, config }
+      }
+      return { ...row, config }
+    }
+    return row
+  })
+}
+
+/**
+ * Mount the plugin: declare the bundled preset, re-declare on every committed
+ * settings write, and recover the declaration if the registry arrives late.
+ * @param ctx - host plugin context.
+ * @param config - the activation's raw config.
+ */
+export function apply(ctx, config) {
+  /** The live registry, or undefined on a deployment that composes none. */
+  const registryOf = () => {
+    try {
+      return ctx.get('agentPresets')
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Disposer of the live declaration; this plugin owns it. */
+  let release
+  /** Declaration generation: a re-arm supersedes the one it replaced. */
+  let generation = 0
+  /** Set once the owning fiber unloads: a late re-arm must not declare again. */
+  let closed = false
+  /** Serializes declaration work so a settings write cannot interleave. */
+  let queue = Promise.resolve()
+  /**
+   * True when the last attempt found no registry. It is the ONLY state the
+   * late-registry recovery acts on, so a registry present at activation is
+   * never needlessly re-declared.
+   */
+  let registryMissing = false
+
+  const warn = message => {
+    try {
+      ctx.logger?.warn?.(`dsh-agent-preset-${PRESET_ID}: ${message}`)
+    } catch {
+      // Unavailable logger.
+    }
+  }
+
+  /** Release the live declaration, waiting for the registry to unmount its rows. */
+  const undeclare = async () => {
+    const dispose = release
+    release = undefined
+    if (dispose === undefined) return
+    try {
+      await dispose()
+    } catch (error) {
+      warn(`releasing the preset declaration failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /**
+   * Declare the preset with the settings committed right now. Queued behind any
+   * in-flight activation and skipped when a newer re-arm superseded it, so a
+   * burst of settings writes settles on the last one.
+   */
+  const declare = () => {
+    const target = ++generation
+    queue = queue.then(async () => {
+      if (closed || target !== generation) return
+      await undeclare()
+      const values = resolveConfig(config)
+      if (!values.enabled) {
+        registryMissing = false
+        return
+      }
+      const registry = registryOf()
+      if (registry === undefined) {
+        registryMissing = true
+        warn('the agent-preset registry is unavailable; the preset is not declared')
+        return
+      }
+      try {
+        const definition = readPresetDefinition(PRESET_ID, bundledPresetDir())
+        const hostComposes = hostComposesInstructions(ctx)
+        release = await registry.register({
+          ...definition,
+          plugins: applyPresetOverrides(definition.plugins, values, { hostComposesInstructions: hostComposes }),
+        })
+        registryMissing = false
+        ctx.logger?.info?.(`dsh-agent-preset-${PRESET_ID}: preset "${PRESET_ID}" declared`)
+      } catch (error) {
+        warn(`declaring the preset failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+      }
+    }).catch(error => {
+      warn(`preset declaration failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+
+  /**
+   * Apply the committed settings: re-declare the preset. This is the edge a
+   * settings surface writes through, since a volatile reference is updated in
+   * place rather than remounting this row.
+   */
+  const rearm = () => {
+    declare()
+  }
+
+  ctx.on('loader/volatile-update', () => {
+    rearm()
+  })
+
+  /**
+   * Recover the declaration when the registry appears after this row. The
+   * registry's own publication is decided by its dependency chain, so this
+   * row's single activation can land before the service exists. Without this
+   * edge the one attempt was simply lost until an unrelated settings write
+   * happened to re-arm.
+   */
+  ctx.inject(['agentPresets'], () => {
+    if (registryMissing) rearm()
+  })
+
+  ctx.effect(() => {
+    rearm()
+    return async () => {
+      closed = true
+      generation += 1
+      await queue
+      await undeclare()
+    }
+  }, `dsh-agent-preset-${PRESET_ID}: preset declaration`)
+}
+
+/**
+ * Plugin config schema.
+ *
+ * Declared as a standalone Standard Schema rather than through a validation
+ * library: cordis resolves a plugin's `Config` by calling its
+ * `["~standard"].validate`, so a plain object implementing that interface is
+ * exactly as valid as a schemastery schema and costs this package no runtime
+ * dependency. A preset package that pulled a validator in would defeat its own
+ * portability goal — the profile would have to resolve it, and a `file:`
+ * install resolves only what the profile happens to hoist.
+ */
+export const Config = {
+  '~standard': {
+    version: 1,
+    vendor: 'dsh-agent-preset-qingyu',
+    /**
+     * Validate and normalize one activation's config.
+     * @param value - the raw config the Host passed.
+     * @returns the resolved config, or the issues that reject it.
+     */
+    validate(value) {
+      try {
+        return { value: resolveConfig(value ?? {}) }
+      } catch (error) {
+        return { issues: [{ message: error instanceof Error ? error.message : String(error) }] }
+      }
+    },
+  },
+}

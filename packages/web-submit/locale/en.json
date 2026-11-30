@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Headless Submit",
+    "description": "Runs CLI-submitted tasks inside the already-running dsh web process (POST /x/headless, status + health queries, live SSE events), so jobs are visible in the Web UI while they run."
+  }
+}
