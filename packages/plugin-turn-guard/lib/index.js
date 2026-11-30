@@ -54,7 +54,10 @@ export function apply(ctx, config) {
     // 该事件已经 append 完毕，是最省事也最准确的事实来源。
     ctx.on('session/event', (session, event) => {
         if (event?.type === 'assistant/message') {
-            stateOf(session).last = readAssistantRecord(event);
+            stateOf(session).last = readAssistantRecord(event, {
+                promisePattern: options.promisePattern,
+                donePattern: options.donePattern,
+            });
         } else if (event?.type === 'turn/start') {
             const state = stateOf(session);
             // 新一轮开始：续跑计数归零，上一轮的判定事实作废。

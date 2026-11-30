@@ -5,18 +5,26 @@
  */
 
 /**
- * C3 —— 未兑现承诺特征词。
+ * C3 —— 未兑现承诺特征词（默认值，覆盖中英文）。
  *
  * 末步文本命中任一，说明模型在「说要做什么」而不是「报告做了什么」。
+ * 用户可通过 config 的 `promisePattern` 换成任意语言/措辞的正则源码字符串。
  */
-export const PROMISE_PATTERN = /我先|让我先|接下来|下一步|现在去|我将|下面我|先重新|再修复|再去|然后我|马上|即将/;
+export const DEFAULT_PROMISE_PATTERN =
+    /我先|让我先|接下来|下一步|现在去|我将|下面我|先重新|再修复|再去|然后我|马上|即将|let me|i will|i'll|next i|going to|i am going|let's/i;
 
 /**
- * C4 —— 完成宣告特征词。
+ * C4 —— 完成宣告特征词（默认值，覆盖中英文）。
  *
  * 末步文本命中任一，说明模型已经声明完成，此时尊重它的判断不干预。
+ * 用户可通过 config 的 `donePattern` 覆盖。
  */
-export const DONE_PATTERN = /已完成|已交付|全部完成|全部通过|交付完成|验收通过|已完成验收|总结如下|任务完成/;
+export const DEFAULT_DONE_PATTERN =
+    /已完成|已交付|全部完成|全部通过|交付完成|验收通过|已完成验收|总结如下|任务完成|all done|completed|finished|done\.|task complete|summary below/i;
+
+/** 兼容旧导出名（默认值）。 */
+export const PROMISE_PATTERN = DEFAULT_PROMISE_PATTERN;
+export const DONE_PATTERN = DEFAULT_DONE_PATTERN;
 
 /**
  * 取出 assistant 消息里的纯文本（reasoning 块不计入判定）。
@@ -47,7 +55,7 @@ export const RESUMABLE_FINISH_KINDS = Object.freeze(['stop', 'tool-calls']);
  * @param event - session 事件。
  * @returns 判定记录；非 assistant/message 或被中断的消息返回 undefined。
  */
-export function readAssistantRecord(event) {
+export function readAssistantRecord(event, patterns = {}) {
     if (event === null || typeof event !== 'object') return undefined;
     if (event.type !== 'assistant/message') return undefined;
     const data = event.data;
@@ -56,15 +64,30 @@ export function readAssistantRecord(event) {
     const message = data.message;
     const blocks = Array.isArray(message?.content) ? message.content : [];
     const text = readAssistantText(event);
+    const promisePattern = patterns.promisePattern ?? DEFAULT_PROMISE_PATTERN;
+    const donePattern = patterns.donePattern ?? DEFAULT_DONE_PATTERN;
     return {
         turn: data.turn,
         step: data.step,
         hasToolCall: blocks.some((block) => block?.type === 'tool-call'),
         hasText: text.trim() !== '',
         finish: readFinishKind(data.stream),
-        hasPromise: PROMISE_PATTERN.test(text),
-        hasDoneClaim: DONE_PATTERN.test(text),
+        hasPromise: matches(promisePattern, text),
+        hasDoneClaim: matches(donePattern, text),
     };
+}
+
+/**
+ * 安全地跑一次正则匹配。用户自填的正则带 `g`/`y` 标志时 `test()` 会记忆
+ * `lastIndex`，连续调用会漏判 —— 这里每次都把 `lastIndex` 归零并复位。
+ * @param pattern - 正则。
+ * @param text - 被检文本。
+ * @returns 是否命中。
+ */
+function matches(pattern, text) {
+    if (!(pattern instanceof RegExp)) return false;
+    pattern.lastIndex = 0;
+    return pattern.test(text);
 }
 
 /**

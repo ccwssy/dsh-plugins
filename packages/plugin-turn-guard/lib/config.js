@@ -11,7 +11,15 @@
  * `dryRun` 默认 true：只打 `[dry-run]` 日志不注入，供维护者拿真实任务样本
  * 核命中率后再切真注入（施工惯例：观测先于执行）。
  */
-export const DEFAULT_CONFIG = Object.freeze({ enabled: true, maxResume: 1, dryRun: true });
+export const DEFAULT_CONFIG = Object.freeze({
+    enabled: true,
+    maxResume: 1,
+    dryRun: true,
+    // 判定特征词留空 = 用 guard.js 里覆盖中英文的默认正则。
+    // 想换语言/措辞就传正则源码字符串，例：'let me|i will|下一步'
+    promisePattern: undefined,
+    donePattern: undefined,
+});
 
 /** 续跑上限的硬上界：再高也只是把「说而不做」放大成死循环。 */
 export const MAX_RESUME_CEILING = 10;
@@ -29,6 +37,8 @@ export function resolveConfig(value) {
         enabled,
         maxResume: normalizeMaxResume(raw.maxResume),
         dryRun,
+        promisePattern: normalizePatternField(raw.promisePattern, 'promisePattern'),
+        donePattern: normalizePatternField(raw.donePattern, 'donePattern'),
     };
 }
 
@@ -41,6 +51,23 @@ export function normalizeMaxResume(value) {
     if (typeof value !== 'number' || !Number.isInteger(value)) return DEFAULT_CONFIG.maxResume;
     if (value < 0 || value > MAX_RESUME_CEILING) return DEFAULT_CONFIG.maxResume;
     return value;
+}
+
+/**
+ * 把配置里的正则源码解析成 RegExp；缺省或非法一律返回 undefined（走内置默认）。
+ * @param value - 正则源码字符串（也接受已有的 RegExp）。
+ * @param field - 字段名，用于报错文案。
+ * @returns RegExp 或 undefined。
+ */
+export function normalizePatternField(value, field) {
+    if (value === undefined) return undefined;
+    if (value instanceof RegExp) return value;
+    if (typeof value !== 'string' || value.trim() === '') return undefined;
+    try {
+        return new RegExp(value, 'i');
+    } catch (error) {
+        throw new Error(`${field} 不是合法的正则：${String(error)}`);
+    }
 }
 
 /** Standard Schema（v1）契约，供 cordis 的 resolveConfig 同步校验。 */
@@ -60,6 +87,20 @@ export const Config = {
             if (raw.maxResume !== undefined
                 && (typeof raw.maxResume !== 'number' || !Number.isInteger(raw.maxResume) || raw.maxResume < 0 || raw.maxResume > MAX_RESUME_CEILING)) {
                 issues.push({ message: `maxResume 必须是 0 到 ${MAX_RESUME_CEILING} 之间的整数` });
+            }
+            for (const field of ['promisePattern', 'donePattern']) {
+                const v = raw[field];
+                if (v === undefined) continue;
+                if (v instanceof RegExp) continue;
+                if (typeof v !== 'string') {
+                    issues.push({ message: `${field} 必须是正则源码字符串` });
+                    continue;
+                }
+                try {
+                    new RegExp(v, 'i');
+                } catch {
+                    issues.push({ message: `${field} 不是合法的正则：${v}` });
+                }
             }
             if (issues.length > 0) return { issues };
             return { value: resolveConfig(raw) };
