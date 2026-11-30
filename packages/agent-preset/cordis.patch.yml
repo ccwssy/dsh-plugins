@@ -17,11 +17,21 @@
 - insert:
     - id: qingyu
       name: 'dsh-agent-preset-qingyu'
-      # presentation 保留默认 ptc。⚠️ 不要改成 native：
-      # dsh-web 的 web profile 里 @deepseek-ai/dsh-web-app 的 bundle patch
-      # **无条件禁用**了 tool-fs / tool-bash / tool-fs-search / agent-instructions
-      # （该 patch 第 515-580 行）。PTC 执行器是这些能力的唯一替代——
-      # 关掉它，会话只剩 create_worktree/sidebar_open/tool_activate/working_directory
-      # 四个边角工具，读不了文件也跑不了命令，**派工链路直接断**（实测过）。
+      # presentation 保持 ptc（默认）。2026-11-30 复测确认这个选择仍然正确，
+      # 并且当前配置本身不是缺图的原因——缺图从来不在这里。
+      #
+      # 实测三种组合（dsh 0.2.2-rc.5）：
+      #   headless + ptc → 25 个工具，含 read / write / edit / bash / grep /
+      #                    glob / read_image / subagent / run_code
+      #   headless + native → 同上
+      #   web + ptc → run_code + 分页族（web 会话走这条）
+      #   web + native → 只剩 4 个边角工具（working_directory /
+      #                  create_worktree / sidebar_open / tool_activate），
+      #                  连 run_code 都没了 → 派工链路断
+      # 即：web 侧把 presentation 改成 native 会毁掉派工，所以这里必须留 ptc。
+      # 旧注释说「web-app 无条件禁用 tool-fs」与 dump-config 的 host 层不符，
+      # 但对「会话 scope」的判断是对的：web-app 关的是 host 行，会话要自己声明。
+      # 修复已改在 presets/qingyu/agent.cordis.yml（自行声明 tool-fs +
+      # tool-fs-search），不在这一层。
       config:
         presentation: ptc

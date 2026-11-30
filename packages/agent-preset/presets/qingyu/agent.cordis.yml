@@ -6,18 +6,25 @@
 # HOST composition does not already own for this session.
 #
 # WHAT A PRESET INHERITS: the host composition (dsh-base plus whichever app
-# bundle the profile names) mounts the shell, the filesystem tools, the job
-# controls, skills, goals, plan mode, compaction, delegation, the todo list,
-# the ask-user tool and the web tools globally. Those are reachable in every
-# session and cost nothing to inherit. A preset's rows are ADDITIVE — mounting
-# a second `dsh-tool-fs` here would register a duplicate, not replace the host
-# one — so a preset narrows a session by SHAPE of the prompt and by per-session
-# tool restriction, never by re-declaring host tools.
+# bundle the profile names) mounts the shell, the job controls, skills, goals,
+# plan mode, compaction, delegation, the todo list, the ask-user tool and the
+# web tools globally. Those are reachable in every session and cost nothing to
+# inherit.
+#
+# WHAT IT MUST DECLARE ITSELF: two things the Web bundle turns OFF at host scope
+# — `agent-instructions` and the filesystem family (`tool-fs` + `tool-fs-search`).
+# A preset IS the membership list of the session's tool/context tree; a row the
+# host disabled is simply absent unless the preset names it. Rows here are
+# ADDITIVE, so on a one-shot CLI profile (where the host row IS live) the extra
+# mount is a separate scope rather than a duplicate registration, and the host
+# half disables the instruction row in exactly that case (see lib/index.js).
+# This matches the official `ptc` preset, which declares both families too.
 #
 # WHAT THIS PRESET ADDS, and nothing else:
 #   1. the persona — the whole system prompt (see prompt.mjs)
-#   2. the executor row that decides the wire presentation
-#   3. the prompt narrow-er and the per-session paging it drives
+#   2. the instruction loader and the filesystem tools the Web bundle disables
+#   3. the executor row that decides the wire presentation
+#   4. the prompt narrow-er and the per-session paging it drives
 #
 # Rows are ordered so the executor is mounted before the prompt filter first
 # assembles.
@@ -77,6 +84,36 @@
   name: '@deepseek-ai/dsh-agent-instructions'
   config:
     maxBytes: 65536
+
+# ── filesystem tools ────────────────────────────────────────────────────────
+
+# DECLARED HERE, for the same reason `agent-instructions` is: the Web bundle
+# disables the host `tool-fs` / `tool-fs-search` rows, so a preset that does not
+# declare them ships a session with NO file tools at all under the web profile.
+#
+# This is not optional hygiene. `dsh-tool-fs` owns `read`, `write`, `edit` and —
+# critically — `read_image`. Without this row a session has no way to look at a
+# picture: the model sees a filename, cannot read the pixels, and either refuses
+# or falls back to shelling out to OCR, which is not vision (measured: the
+# model reported "text from tesseract OCR" and could not name the shape drawn
+# in the image). PTC does not create these tools either; it only transports
+# whatever the session roster already holds.
+#
+# The host-half never disables this row: a one-shot CLI profile mounts `tool-fs`
+# at host scope, and a second mount here stays a distinct scope with its own
+# instance, which is what the official `ptc` preset does too (`preset-ptc` in
+# the web dump declares `tool-fs` + `tool-fs-search` beside its instruction row).
+# `readImage` stays on its default (true); it additionally requires a mounted
+# attachment store, which every shipped composition provides.
+- id: tool-fs
+  name: '@deepseek-ai/dsh-tool-fs'
+  config:
+    applyPatch: false
+
+- id: tool-fs-search
+  name: '@deepseek-ai/dsh-tool-fs-search'
+  config:
+    sampleOverCapGlobResults: false
 
 # ── the wire ────────────────────────────────────────────────────────────────
 

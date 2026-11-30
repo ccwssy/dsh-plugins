@@ -2,6 +2,33 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v0.3.3
+
+- **修复：web profile 下会话没有任何文件工具，模型读不了图片。**
+  根因是「preset 是会话工具面的成员清单」这条机制：`@deepseek-ai/dsh-web-app` 的 bundle
+  会在 **host scope** 关掉 `tool-fs` / `tool-fs-search`，而轻羽此前只声明了 persona /
+  `agent-instructions` / executor，靠注释假设「文件工具由 host 全局挂载」——在 web profile 下
+  那个假设不成立，会话里既没有 `read` / `write` / `edit`，也没有 **`read_image`**。
+  症状是模型看不见图，只能退化成 shell 调 tesseract OCR（实测回显里直接写「文字来自 tesseract OCR」，
+  并且认不出图上画的形状）。
+
+  修法：`presets/qingyu/agent.cordis.yml` 自行声明 `tool-fs`（`applyPatch: false`，
+  `readImage` 保持默认 true）与 `tool-fs-search`，与官方 `ptc` 预设的写法一致。
+  host 行仍然启用的一次性 CLI profile 不受影响——额外的一行是独立 scope 的独立实例，不是重复注册，
+  与 `agent-instructions` 行的既有处理方式同源。
+
+- **不改 `presentation`（保持 `ptc`）**，并补上实测依据：`web + native` 会让会话只剩
+  `working_directory` / `create_worktree` / `sidebar_open` / `tool_activate` 四个工具，
+  连 `run_code` 都没了，派工链路直接断；而 `headless + ptc` 本来就有 25 个工具（含 `read_image`）。
+  缺图与 presentation 无关，此前把它归因到 presentation 是错的。
+
+验证（shim 派工，走 web profile 的真实链路）：
+```
+用 read_image 打开 /…/imgprobe.png，只回一行：图上文字 + 什么形状。不用 OCR。
+→ 绿色文字「PANDA 8412 GREEN」；下方一个蓝色空心椭圆。
+```
+连颜色都能认出来，是原生视觉而非 OCR。
+
 ## v0.3.1
 
 - **插件管理器卡片显示中文名称与中文说明**（「青羽模式」/ Qingyu Mode）。
