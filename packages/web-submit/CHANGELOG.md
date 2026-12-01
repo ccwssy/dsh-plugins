@@ -3,6 +3,42 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.5.0
+
+让 web-submit 成为**唯一的 A2A 实现**：跨机监听 + agent 侧工具，替掉
+Go 桥与 `ask-peer.*` / `ask-to-hermes.*` 那一层外壳脚本。
+
+- **新增独立 A2A 监听（`a2a-server.js`）。** 宿主的 `ctx.webServer` 只绑
+  loopback，而 `dsh web --host` 只接受单个具体地址，跨机 A2A 无法借道。
+  插件改为自己开 `node:http` 监听（默认 `0.0.0.0:19912`），并且**只**暴露
+  A2A 前缀：同端口访问 `/` 或 `/x/headless/health` 一律 404，Web UI 不
+  随之外泄。协议层一行未复制，全部由 `a2a.js` 的 `mountA2A()` 提供。
+
+- **鉴权改为 Bearer token。** `a2aToken`（空则读 `DSH_A2A_TOKEN`）用
+  `crypto.timingSafeEqual` 恒时比较。**都为空则不启动监听**（fail closed）——
+  端口对 LAN 可达，接受任意请求比不监听更糟。跨机访问不再按 `Host` 头
+  判 403（鉴权已由 token 承担），`a2a.js` 因此收到一个恒真的
+  `isLoopbackHost`，源文件未改动。
+
+- **新增 `a2a_call` agent 工具（`a2a-tool.js`）。** 会话内可直接给对端
+  发消息，返回 `{text, state, taskId, contextId}`。对端表由配置驱动
+  （`a2aPeers`，支持 `token` 或 `tokenFile`），不再有脚本里的硬编码 token，
+  也不再 `require('child_process')` 去 shell 出去。工具从 `ctx.get("tools")`
+  取注册表，**不改本插件的 `inject`**：缺少工具注册表时只告警，`/x` 与
+  A2A 面照常服务。
+
+- **桌面版跨轮上下文：确认既有实现已覆盖，不额外加兜底。** 桌面版每次启动
+  换端口，插件重挂载后 `sessions` 内存态被清空。`a2a.js` 自己的
+  `sessionExists()` 已经**是** async 且查 `session.list`（结构是
+  `{items:[…]}`），内存态判不到时会走持久化兜底，所以三轮暗号探针在第 2 轮
+  即答对。**没有**引入 `liveSessionWithDiskFallback`：它与既有能力完全重叠，
+  而按施工书示例把 `liveSession` 包成 async 会让 `a2a.js:552` 的
+  `!== void 0` 恒真，把已删除的会话当成活会话（M5 实测确认，见交付报告）。
+
+- **需求变更**：`a2aPeers` 用 schemastery 的 `z.dict`，不是 `z.record`
+  —— 该版本 `schemastery@3.19.0` 没有 `record`（实测 `typeof z.record ===
+  "undefined"`）。
+
 ## v0.4.3
 
 - **`HISTORY_PAGE` 120 → 400。** a2a 轮询读历史只要尾部窗口，但一个带工具调用的

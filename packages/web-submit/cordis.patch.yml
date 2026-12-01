@@ -1,3 +1,22 @@
 - insert:
     - id: dsh-web-submit
       name: 'dsh-web-submit'
+      # ── 独立 A2A 监听 + a2a_call 工具（v0.5.0 新增，全部可选）───────────
+      #
+      # 下面这些字段都**不写也能跑**：不写时用 Config 里的默认值。
+      # 但独立监听需要一个 token，否则它不会启动（fail closed）。
+      #
+      # config:
+      #   # 独立监听：跨机可达，且只暴露 A2A 前缀（/ 与 /x 一律 404）。
+      #   a2aListenHost: '0.0.0.0'
+      #   a2aListenPort: 19912          # 0 = 关闭独立监听
+      #   a2aToken: ''                  # 留空则读环境变量 DSH_A2A_TOKEN
+      #   # a2a_call 工具的对端表：改这里即可增删对端，无需碰任何脚本。
+      #   a2aPeers:
+      #     miao:
+      #       url: 'http://192.168.2.4:9901/a2a'
+      #       tokenFile: 'I:\dsh_ops\secrets\a2a-miao.token'   # 或直接写 token
+      #     xiaoyu2:
+      #       url: 'http://192.168.2.240:19912/a2a'
+      #       token: '<peer-token>'
+      #   a2aPeerTimeoutMs: 600000      # 单次对端调用超时

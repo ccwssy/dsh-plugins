@@ -33,6 +33,8 @@
  */
 import z from "@deepseek-ai/schemastery";
 import { mountA2A } from "./a2a.js";
+import { startA2AServer } from "./a2a-server.js";
+import { registerA2ATool } from "./a2a-tool.js";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -95,6 +97,27 @@ export const Config = z.object({
   a2aDefaultPermission: z.string().default(""),
   /** Upper bound for one synchronous A2A wait, aligned with the bridge timeout. */
   a2aMaxWaitMs: z.number().default(1_700_000),
+  /**
+   * 独立 A2A 监听：host（默认 0.0.0.0，跨机可达）与 port（默认 19912，0 = 关闭）。
+   * 宿主的 ctx.webServer 只绑 loopback，跨机 A2A 必须由插件自己开监听。
+   */
+  a2aListenHost: z.string().default("0.0.0.0"),
+  a2aListenPort: z.number().default(19912),
+  /** 独立监听的 Bearer token；空则读 DSH_A2A_TOKEN。都为空则不启动监听（fail closed）。 */
+  a2aToken: z.string().default(""),
+  /**
+   * a2a_call 工具的对端表：{ name: { url, token?, tokenFile? } }。
+   * 改这里即可增删对端，不再依赖任何 shell 脚本里的硬编码 token。
+   */
+  a2aPeers: z.dict(
+    z.object({
+      url: z.string(),
+      token: z.string().default(""),
+      tokenFile: z.string().default(""),
+    }),
+  ).default({}),
+  /** 单次对端调用超时（毫秒）。一次 agent turn 可能跑几分钟，默认 10 分钟。 */
+  a2aPeerTimeoutMs: z.number().default(600000),
 });
 
 /** Parse `1.2.3` / `v1.2.3-rc.4`; undefined when the text is not a version. */
@@ -1346,6 +1369,34 @@ export async function apply(ctx, config) {
   // Every capability below already lives in this closure; a2a.js consumes them
   // instead of re-implementing session liveness, history paging or workspaces.
   const a2aPrefix = config.a2aPrefix.replace(/\/+$/, "");
+
+  /**
+   * One dependency set for every A2A surface.
+   *
+   * The host mount and the standalone listener below MUST share this object:
+   * the protocol logic exists only in a2a.js, so two different dep sets would
+   * let liveness, history paging or permission handling drift between the
+   * loopback surface and the LAN one.
+   */
+  const a2aDeps = {
+    rpc,
+    readHistory,
+    liveSession,
+    ensureWorkspace,
+    attachSession,
+    setSessionPermission,
+    isLoopbackHost,
+    readBody,
+    sendJson,
+    pollIntervalMs: config.pollIntervalMs,
+    maxBodyBytes: config.maxBodyBytes,
+    maxWaitMs: config.a2aMaxWaitMs,
+    defaultPermission: config.a2aDefaultPermission || config.defaultPermission,
+    cwd: () => process.cwd(),
+    port: () => ctx.webServer.port,
+    protocol: ctx.webServer.protocol ?? "http:",
+  };
+
   if (config.a2aEnabled === true) {
     // ctx.effect() takes an *effect function* that returns a disposer; the host
     // route table is entered from inside it. Passing a route object straight to
@@ -1358,24 +1409,7 @@ export async function apply(ctx, config) {
       mountA2A({
         prefix: a2aPrefix,
         register: a2aRegister,
-        deps: {
-          rpc,
-          readHistory,
-          liveSession,
-          ensureWorkspace,
-          attachSession,
-          setSessionPermission,
-          isLoopbackHost,
-          readBody,
-          sendJson,
-          pollIntervalMs: config.pollIntervalMs,
-          maxBodyBytes: config.maxBodyBytes,
-          maxWaitMs: config.a2aMaxWaitMs,
-          defaultPermission: config.a2aDefaultPermission || config.defaultPermission,
-          cwd: () => process.cwd(),
-          port: () => ctx.webServer.port,
-          protocol: ctx.webServer.protocol ?? "http:",
-        },
+        deps: a2aDeps,
       });
     } catch (error) {
       // A broken A2A mount must not take the /x surface down with it.
@@ -1384,5 +1418,31 @@ export async function apply(ctx, config) {
           String((error && error.message) || error),
       );
     }
+  }
+
+  // ---- 独立 A2A 监听（跨机可达）----
+  // 宿主的 ctx.webServer 只绑 loopback，`dsh web --host` 又只收单个具体地址，
+  // 所以跨机 A2A 只能由插件自己开一个「只跑 A2A」的监听。失败只告警，
+  // /x 与宿主 Web UI 必须照常服务（与上面 mountA2A 的失败策略一致）。
+  if (config.a2aListenPort !== 0) {
+    try {
+      const handle = startA2AServer({ config, deps: a2aDeps, logger: console });
+      ctx.effect(() => () => handle.close(), "dsh-web-submit standalone a2a listener");
+    } catch (error) {
+      console.warn(
+        "dsh-web-submit: standalone A2A listener failed: " + String((error && error.message) || error),
+      );
+    }
+  }
+
+  // ---- a2a_call 工具（替代 ask-peer.py / ask-peer.sh 等外壳脚本）----
+  // 在 agent 侧注册；宿主没有工具注册表时只告警，不影响 /x。
+  try {
+    const dispose = registerA2ATool({ ctx, config, logger: console });
+    ctx.effect(() => dispose, "dsh-web-submit a2a_call tool");
+  } catch (error) {
+    console.warn(
+      "dsh-web-submit: a2a_call tool registration failed: " + String((error && error.message) || error),
+    );
   }
 }
