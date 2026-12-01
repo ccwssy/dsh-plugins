@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Headless Submit",
-    "description": "Runs CLI-submitted tasks inside the already-running dsh web process (POST /x/headless, status + health queries, live SSE events), so jobs are visible in the Web UI while they run."
+    "description": "Run CLI-submitted tasks inside the live dsh web process (/x/headless submit, status + health, SSE live events) so they appear in the Web UI in real time; also serves an A2A v1.0 endpoint at /a2a (message/send, stream, tasks.get/cancel, push callbacks)."
   }
 }

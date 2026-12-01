@@ -32,6 +32,7 @@
  * Loopback requests only (127.0.0.1 / localhost).
  */
 import z from "@deepseek-ai/schemastery";
+import { mountA2A } from "./a2a.js";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -86,6 +87,14 @@ export const Config = z.object({
    * card's write is visible to this process without re-mounting the plugin.
    */
   transport: applyVolatile(z.string().default("auto")),
+  /** URL prefix of the A2A v1.0 surface mounted next to /x. */
+  a2aPrefix: z.string().default("/a2a"),
+  /** Mount the A2A surface at all; /x keeps working either way. */
+  a2aEnabled: z.boolean().default(true),
+  /** Permission preset for A2A sessions; empty means "use defaultPermission". */
+  a2aDefaultPermission: z.string().default(""),
+  /** Upper bound for one synchronous A2A wait, aligned with the bridge timeout. */
+  a2aMaxWaitMs: z.number().default(1_700_000),
 });
 
 /** Parse `1.2.3` / `v1.2.3-rc.4`; undefined when the text is not a version. */
@@ -376,10 +385,19 @@ export function spawnDesktopRestart(exe, options = {}) {
     "$ErrorActionPreference='Stop'",
     "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
     `$a=New-ScheduledTaskAction -Execute '${cmdPath.replace(/'/g, "''")}' -WorkingDirectory '${dir.replace(/'/g, "''")}'`,
-    "$p=New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Highest",
+    // RunLevel must mirror this process's own elevation. Registering a
+    // `Highest` task needs an elevated token; a Desktop shell launched by an
+    // Interactive+Limited scheduled task is NOT elevated, and the register
+    // fails with E_ACCESSDENIED (0x80070005) — silently, because the failure
+    // is only a nonzero spawnSync status. Worse, the relaunched shell inherits
+    // the task's level, so asking for `Highest` from a Limited shell is not
+    // merely impossible, it is the wrong target state. Read the live token.
+    "$elevated=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
+    "$lvl=if($elevated){'Highest'}else{'Limited'}",
+    "$p=New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel $lvl",
     `Register-ScheduledTask -TaskName '${taskName}' -Action $a -Principal $p -Force | Out-Null`,
     `Start-ScheduledTask -TaskName '${taskName}'`,
-    "Write-Output ('OK sid=' + $sid)",
+    "Write-Output ('OK sid=' + $sid + ' level=' + $lvl)",
   ].join("; ");
 
   const registered = spawnSync(powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", launcher], {
@@ -396,7 +414,8 @@ export function spawnDesktopRestart(exe, options = {}) {
   return { scriptPath, logPath, taskName, pid: null, dryRun: false, scheduled: started, detail: out };
 }
 
-function isLoopbackHost(host) {
+/** Exported so the A2A surface applies the exact same loopback rule (R8). */
+export function isLoopbackHost(host) {
   if (!host) return false;
   try {
     const u = new URL("http://" + host);
@@ -406,7 +425,8 @@ function isLoopbackHost(host) {
   }
 }
 
-function readBody(req, maxBytes) {
+/** Exported so the A2A surface reads bodies with the same limits and errors. */
+export function readBody(req, maxBytes) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -430,7 +450,8 @@ function readBody(req, maxBytes) {
   });
 }
 
-function sendJson(res, status, body) {
+/** Exported so the A2A surface answers with the same JSON writer. */
+export function sendJson(res, status, body) {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     "content-type": "application/json",
@@ -941,6 +962,9 @@ export async function apply(ctx, config) {
               dryRun: helper.dryRun === true,
               // 计划任务没注册成功就等于没重启 —— 必须如实回给调用方，别让 UI 报「已触发」。
               scheduled: helper.scheduled !== false,
+              // 失败时把 powershell 的原始报错带出去：只回 scheduled:false 时，
+              // 现场只能看到「失败」，分不清是权限、路径还是超时。
+              detail: helper.detail === void 0 ? null : helper.detail,
               managed: true,
               mode: supervision.mode,
               unit: supervision.unit,
@@ -1273,4 +1297,49 @@ export async function apply(ctx, config) {
     }),
     "dsh-web-submit routes",
   );
+
+  // ---- A2A v1.0 surface ----
+  // Mounted as its own prefix route so /x above stays byte-for-byte unchanged.
+  // Every capability below already lives in this closure; a2a.js consumes them
+  // instead of re-implementing session liveness, history paging or workspaces.
+  const a2aPrefix = config.a2aPrefix.replace(/\/+$/, "");
+  if (config.a2aEnabled === true) {
+    // ctx.effect() takes an *effect function* that returns a disposer; the host
+    // route table is entered from inside it. Passing a route object straight to
+    // ctx.effect made the runner call `.execute` on it, which is not a function
+    // ("runner.execute.call is not a function") — the whole A2A surface then
+    // failed to mount while /x kept serving, so the failure was easy to miss.
+    const a2aRegister = (route) =>
+      ctx.effect(() => ctx.webServer.register(route), "dsh-web-submit a2a routes");
+    try {
+      mountA2A({
+        prefix: a2aPrefix,
+        register: a2aRegister,
+        deps: {
+          rpc,
+          readHistory,
+          liveSession,
+          ensureWorkspace,
+          attachSession,
+          setSessionPermission,
+          isLoopbackHost,
+          readBody,
+          sendJson,
+          pollIntervalMs: config.pollIntervalMs,
+          maxBodyBytes: config.maxBodyBytes,
+          maxWaitMs: config.a2aMaxWaitMs,
+          defaultPermission: config.a2aDefaultPermission || config.defaultPermission,
+          cwd: () => process.cwd(),
+          port: () => ctx.webServer.port,
+          protocol: ctx.webServer.protocol ?? "http:",
+        },
+      });
+    } catch (error) {
+      // A broken A2A mount must not take the /x surface down with it.
+      console.warn(
+        "dsh-web-submit: cannot mount the A2A surface at " + a2aPrefix + ": " +
+          String((error && error.message) || error),
+      );
+    }
+  }
 }

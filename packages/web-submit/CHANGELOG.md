@@ -3,6 +3,49 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.4.0
+
+- **新增 A2A v1.0 服务端，挂在 `/a2a` 前缀下**，与 `/x/*` 并存、互不影响。
+  `a2a.js` 是协议层（JSON-RPC 2.0 分派、context 表、基线 turn 算法、状态映射），
+  `index.js` 只负责把闭包里已有的能力（`rpc` / `readHistory` / `liveSession` /
+  `ensureWorkspace` / `attachSession` / `setSessionPermission` / loopback 判定）注入进去，
+  不复制一份会话逻辑 —— 这样 `/x` 与 `/a2a` 看到的是同一份会话事实。
+
+  支持的方法：`message/send`、`message/stream`（SSE）、`tasks/get`、`tasks/cancel`、
+  `tasks/resubscribe`、`tasks/pushNotificationConfig/set|get`；未知方法 `-32601`，
+  缺字段 `-32602`，任务不存在 `-32001`。
+  Agent Card 在 `/a2a/.well-known/agent-card.json`，自检在 `/a2a/health`。
+
+- **`contextId` 现在真的对应一个 harness 会话。** 用 `liveSession()` 判活后把 `sessionId`
+  透传给既有的续轮分支；会话已死则新建并回 `replyToSession: "session-not-found"`。
+  表落盘到 `~/.dsh/a2a-contexts.json`，写入用 tmp + `renameSync` 原子替换。
+  同时记 `cwd`：后续轮次不带 cwd 时沿用该 context 上次的目录，不掉回 `process.cwd()`
+  （实测中第二轮掉回默认目录会把会话跑到别的仓库去）。
+
+- **等结果用「基线 turn」**，不是「最大 turn」。
+  `/x/headless/status` 返回整条会话事件流，续轮时上一轮的 `turn/end` 还在里面；
+  直接判「最大 turn 已结束」会立刻返回上一轮的正文。
+  实测症状：第二轮问「暗号是什么」，回答是第一轮的「收到」。
+  现在投递前先取 `mark = 当前最大 turn`，只认 `turn > mark` 的 `assistant/message` 与 `turn/end`，
+  并按 `(turn, step)` 取 step 最大那条（不取最后一条，避免把思考草稿当答案）。
+
+- **修一个 mount 期 bug（本轮自查发现）**：`ctx.effect()` 的第一个参数必须是
+  *effect 函数*（返回 disposer），原实现把 route 对象直接传了进去，运行时报
+  `runner.execute.call is not a function`，整个 A2A 面挂载失败、而 `/x` 照常服务，
+  所以很容易被漏掉。现在包成 `ctx.effect(() => ctx.webServer.register(route), ...)`。
+  这类「一条路由挂失败不影响另一条」的失败模式，验收时必须直接 curl 新端点，
+  不能只看服务 active。
+
+### 验收（真跑，输出见 `report/dsh-plugins-dsh-t1-report.md`）
+
+| 项 | 结果 |
+|---|---|
+| 同 context 第 2 轮答对暗号「朱雀」 | ✅ 无 `replyToSession` |
+| 未知方法 / 不存在任务 | `-32601` / `-32001` |
+| 自测探针 E1–E13 | 13/13 通过 |
+| `/x/headless/health` 字段集 | 与改造前 14 键完全相同 |
+| `/x/headless` 续轮（Go 桥链路） | `reused: true`，第 2 轮答对「玄武」 |
+
 ## v0.3.1
 
 - **插件管理器卡片显示中文名称与中文说明**（「headless 派工通道」/ Headless Submit）。
