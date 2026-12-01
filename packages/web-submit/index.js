@@ -485,6 +485,7 @@ export async function apply(ctx, config) {
   const EVENTS = prefix + "/headless/events";
   const HEALTH = prefix + "/headless/health";
   const ACTIVE = prefix + "/headless/active";
+  const HISTORY = prefix + "/headless/history";
   const ADOPT = prefix + "/headless/adopt";
   const RESTART = prefix + "/headless/restart";
 
@@ -1221,6 +1222,48 @@ export async function apply(ctx, config) {
         }
 
         // GET /x/headless/status?sessionId=...
+        // GET /x/headless/history?sessionId=...&max=... : the RAW records the
+        // turn poller sees. A2A could not resolve a finished turn on a Desktop
+        // host while /status on the same session showed it, and both go through
+        // readHistory — so expose the underlying records verbatim (turn, step,
+        // type, seq) instead of a mapped projection that drops them.
+        if (req.method === "GET" && path === HISTORY) {
+          const sid = url.searchParams.get("sessionId");
+          if (!sid) {
+            sendJson(res, 400, { ok: false, error: "missing sessionId" });
+            return;
+          }
+          const maxRaw = Number(url.searchParams.get("max"));
+          const max = Number.isFinite(maxRaw) && maxRaw > 0 ? Math.min(maxRaw, 2000) : 400;
+          try {
+            const history = await readHistory(sid, max);
+            const records = (history.events || []).map((e) => {
+              const ev = e.event || e;
+              const data = ev.data && typeof ev.data === "object" ? ev.data : {};
+              return {
+                type: ev.type,
+                seq: ev.seq,
+                turn: Number.isFinite(Number(ev.turn ?? data.turn)) ? Number(ev.turn ?? data.turn) : null,
+                step: Number.isFinite(Number(ev.step ?? data.step)) ? Number(ev.step ?? data.step) : null,
+                reason: data.reason === void 0 ? null : data.reason,
+              };
+            });
+            const turns = records.filter((r) => r.type === "turn/end").map((r) => r.turn);
+            sendJson(res, 200, {
+              ok: true,
+              sessionId: sid,
+              count: records.length,
+              hasMore: !!history.hasMore,
+              maxTurn: turns.length > 0 ? Math.max(...turns) : 0,
+              turns,
+              records,
+            });
+          } catch (err) {
+            sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
+          }
+          return;
+        }
+
         if (req.method === "GET" && path === STATUS) {
           const sid = url.searchParams.get("sessionId");
           if (!sid) {
