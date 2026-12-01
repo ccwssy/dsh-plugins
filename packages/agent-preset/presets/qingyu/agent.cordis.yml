@@ -85,6 +85,25 @@
   config:
     maxBytes: 65536
 
+# ── shell ───────────────────────────────────────────────────────────────────
+#
+# DECLARED HERE for the same reason as the filesystem rows: the Web bundle
+# disables the host `tool-bash` / `tool-pwsh` rows at host scope, so a preset
+# that does not name them ships a session with no shell at all. One row is live
+# per platform; the other is disabled at parse time, so neither profile carries
+# a dead mount.
+#
+# These are independent of the wire presentation: under `ptc` the shell is
+# reachable from inside a `run_code` program through the generated SDK, under
+# `native` its own schema rides the wire.
+- id: tool-bash
+  name: '@deepseek-ai/dsh-tool-bash'
+  disabled: !!js process.platform === 'win32'
+
+- id: tool-pwsh
+  name: '@deepseek-ai/dsh-tool-pwsh'
+  disabled: !!js process.platform !== 'win32'
+
 # ── filesystem tools ────────────────────────────────────────────────────────
 
 # DECLARED HERE, for the same reason `agent-instructions` is: the Web bundle
@@ -115,6 +134,47 @@
   config:
     sampleOverCapGlobResults: false
 
+# ── delegation ──────────────────────────────────────────────────────────────
+#
+# DECLARED HERE for the same reason as every other tool row above: the Web
+# bundle disables `tool-subagent` / `tool-subagent-control` at host scope, so a
+# preset that does not name them ships a session whose only way to delegate is
+# shelling out to a second `dsh` process — measured: the model reported "no
+# independent subagent namespace" and fell back to `dsh --profile headless`.
+#
+# Grouped and isolated the way the official `ptc` preset writes its `delegation`
+# row: the control row publishes `list_agents` / `send_message` / `wait_agent`
+# for children this agent spawns, and the spawn row publishes `subagent` itself.
+# `workflow-ptc` is deliberately NOT part of this group — that is the parallel
+# workflow engine, not delegation, and the persona above has no use for it.
+#
+# `modelSelection` + `modelDiscovery` are both on, matching the shipped presets.
+# `modelDiscovery` registers `list_subagent_models` under a FIXED name inside
+# this group's scope, so exactly one row in one scope may enable it; the fork
+# row below leaves it off (same asymmetry the official roster uses).
+- id: delegation
+  name: cordis:group
+  group: true
+  config:
+    - id: tool-subagent-control
+      name: '@deepseek-ai/dsh-tool-subagent-control'
+      config:
+        interrupt: false
+
+    - id: tool-subagent
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: spawn
+        toolName: subagent
+        modelSelection: true
+        modelDiscovery: true
+
+    - id: tool-subagent-fork
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: fork
+        toolName: subagent_fork
+
 # ── the wire ────────────────────────────────────────────────────────────────
 
 # The executor IS the presentation. A mounted PTC executor collapses the wire to
@@ -144,12 +204,13 @@
 # ── session surface ─────────────────────────────────────────────────────────
 
 # Per-session tool restriction for high-fan-out families, plus the
-# `tool_activate` handle that loads one back. The shipped pattern is
-# `mcp__*`: a deployment with no MCP server configured pages nothing, so this
-# row is inert until the session actually has such a family. Configure
-# `pagedToolPatterns: []` to turn paging off entirely.
+# `tool_activate` handle that loads one back. The pattern list mirrors the one
+# `dsh-liangshen` ships: the MCP bridge plus the plugin families this deployment
+# fans out on. A pattern whose family is not mounted simply matches nothing, so
+# naming one is inert rather than harmful. Configure `pagedToolPatterns: []` to
+# turn paging off entirely.
 - id: paging
   name: ./paging.mjs
   config:
-    pagedToolPatterns: ['mcp__*']
+    pagedToolPatterns: ['mcp__*', 'browser_*', 'task_board_*', 'team_*', 'squad*', 'ui_*', 'ssh_*']
     maxActiveNamespaces: 3
