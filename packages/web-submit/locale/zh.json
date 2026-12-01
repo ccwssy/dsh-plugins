@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "headless 派工通道",
-    "description": "把 CLI 提交的任务跑进正在运行的 dsh web 进程（/x/headless 提交、status + health 查询、SSE 实时事件），任务在 Web UI 中实时可见。"
+    "description": "把 CLI 提交的任务跑进正在运行的 dsh web 进程（/x/headless 提交、status + health 查询、SSE 实时事件），任务在 Web UI 中实时可见；另在 /a2a 提供 A2A v1.0 服务端（message/send、stream、tasks.get/cancel、push 回调）。"
   }
 }
