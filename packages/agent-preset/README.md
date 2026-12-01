@@ -14,10 +14,12 @@
 |---|---|
 | 极简 persona | 系统提示只剩「persona + 工作区目录」，其余 harness 段落（身份、web 说明、文件引用、结构化输出、工具指南）全部不进模型 |
 | 会话级工具呈现 | 默认 `ptc`：线上只有一个 `run_code`，其它工具从程序内经生成的 SDK 调用 |
-| 工具分页 | 匹配 `mcp__*` 的工具默认不在会话可见面上，用 `tool_activate` 按需拉回（LRU 上限 3） |
+| 工具分页 | 匹配 `mcp__*` / `browser_*` / `task_board_*` / `team_*` / `squad*` / `ui_*` / `ssh_*` 七族前缀的工具默认不在会话可见面上，用 `tool_activate` 按需拉回（LRU 上限 3）。族没挂到就匹配不到，无副作用 |
 | 自带注册器 | 插件激活时把 `presets/qingyu/` 注册进 harness 的 agent-preset registry，**不用手抄任何插件行到 profile** |
 | 工作区指令 | 自己声明 `agent-instructions` 行：`.git` 项目根到会话 cwd 的每层 `AGENTS.md`/`CLAUDE.md`（含 `.local.md`）+ 用户全局 `~/.dsh/AGENTS.md`，按 `instructionsMaxBytes` 分链预算 |
 | 文件工具 | 自己声明 `tool-fs` + `tool-fs-search` 行：`read` / `write` / `edit` / `glob` / `grep` / **`read_image`**。Web bundle 会在 host scope 关掉这两行，不自行声明的话 web profile 的会话**没有任何文件工具**（连图片都读不了） |
+| 命令执行 | 自己声明 `tool-bash` / `tool-pwsh` 两行，`disabled` 用 `!!js` 按平台二选一（Linux/macOS 挂 bash，Windows 挂 pwsh）。同因：Web bundle 在 host scope 关掉这两行，不声明 = 会话里没有 shell |
+| 派工 | 自己声明 `delegation` 组行：`tool-subagent-control`（`list_agents` / `send_message` / `wait_agent`）、`tool-subagent`（`subagent`，`modelSelection` + `modelDiscovery`）、`tool-subagent-fork`（`subagent_fork`）。不声明 = 只能 shell 拉起第二个 dsh 进程，子会话不在当前代理树里 |
 
 实测（同一任务、同一 profile，仅换预设）：系统提示 **62,750 → 26,505 字符（42.2%）**，
 线上工具条数 **23 → 1（4.3%）**，单次任务总 token **38,164 → 17,758（46.5%）**。
@@ -127,6 +129,12 @@ zstd -dc ~/.dsh/sessions/<cwd-key>/session-*/session.v4.jsonl.zstd \
   | grep -o '"agentPreset":"qingyu"'
 # ptc 下线上工具只有 run_code；期望能直接用的原生 read / bash 是**不存在**的，
 # 它们由 run_code 程序内经生成的 SDK 调用。别照着原生工具面写判据。
+# native 下（`presentation: native`）工具清单直接上 wire，按名字数即可。
+# web profile 实测对比（同任务、同模型，取 request/header.tools + system/message）：
+#   ptc    system 14,356 + tools 2,534 = 16,890 字符，1 个工具，首轮 6,834 tokens
+#   native system  1,204 + tools 16,098 = 17,302 字符，17 个工具，首轮 6,995 tokens
+# 注意：native 加齐 delegation 后静态字符数略高于 ptc，但 prefix-cache 逐轮命中
+# （6 轮实测 cacheRead 5,376→6,912 单调增长不断点），实际计费按 cacheRead 走。
 zstd -dc ~/.dsh/sessions/<cwd-key>/session-*/session.v4.jsonl.zstd \
   | grep -o '"name":"run_code"' | head -1
 ```

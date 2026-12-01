@@ -2,6 +2,43 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v0.3.5
+
+- **补 `delegation` 组行：`subagent` 成为一等工具，不再靠 shell 拉起第二个 dsh 进程。**
+  v0.3.4 加了 bash 之后，派工仍要绕路：web-app 在 host scope 同时 disable 了
+  `tool-subagent` / `tool-subagent-control`，preset 不声明 = 会话里没有 `subagent`。
+  实测（native 下三步任务）模型自述「工具目录里没有独立的 subagent 命名空间，
+  只有 task_* 系列」，于是退回 `dsh --profile headless` 开子会话——能出结果，但
+  子会话脱离当前会话树：`list_agents` 看不见、`send_message` 接不上、`wait_agent` 等不到。
+
+  写法照官方 `ptc` / `standard` 预设的 `delegation` 组：
+  `cordis:group` + `isolate` 不需要（青羽没有 workflowEngine 隔离需求），
+  子行 `tool-subagent-control`（`interrupt: false`）、`tool-subagent`
+  （`provider: spawn`，`modelSelection` + `modelDiscovery` 同开）、
+  `tool-subagent-fork`（`provider: fork`）。
+
+  `modelDiscovery` 只在 spawn 行开：它把 `list_subagent_models` 以固定名注册进
+  该组 scope，同 scope 第二个注册者会让整个会话挂掉，所以 fork 行必须留空
+  （官方 roster 就是这个不对称写法）。`workflow-ptc` 不进这一组——那是并行工作流
+  引擎，不是委派。
+
+## v0.3.4
+
+- **补 `tool-bash` / `tool-pwsh` 行：青羽在 web profile 下终于有 shell。**
+  与 v0.3.3 的文件工具同因：`@deepseek-ai/dsh-web-app` 在 host scope 把
+  `tool-bash` / `tool-pwsh` 也 disable 掉，preset 不声明 = 会话里没有 shell。
+  写法照 `@linxin666/dsh-liangshen`：两行同挂，`disabled` 用 `!!js` 按平台二选一
+  （`process.platform === 'win32'` / `!== 'win32'`），非当前平台那行在解析期即停用，
+  不留死挂载。
+
+- **`pagedToolPatterns` 对齐 liangshen 的 7 项**
+  （`mcp__*`、`browser_*`、`task_board_*`、`team_*`、`squad*`、`ui_*`、`ssh_*`）。
+  本部署没挂到的族匹配不到即不生效，无副作用；作用是切 `native` 后高扇出族
+  不会一次性全量上 wire。
+
+- 与 `presentation` 无关，两个变量独立：`ptc` 下 shell 由 `run_code` 程序内经生成
+  SDK 调用；`native` 下 bash 自身 schema 直接上 wire。
+
 ## v0.3.3
 
 - **修复：web profile 下会话没有任何文件工具，模型读不了图片。**
