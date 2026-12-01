@@ -3,6 +3,66 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.4.3
+
+- **`HISTORY_PAGE` 120 → 400。** a2a 轮询读历史只要尾部窗口，但一个带工具调用的
+  turn 会产生大量记录（`request/header`、`step/start`、`step/end`、`agent/inbox/spliced`
+  各占一条），120 条可能装不下当前 turn 的 `turn/end`，于是轮询在**已经结束的 turn**
+  上一直空转。实测一个纯问答 turn 就有 32 条记录，工具 turn 远超此数。
+
+- **新增 `GET /x/headless/history?sessionId=…&max=…` 诊断端点**，原样返回
+  `type` / `seq` / `turn` / `step` / `reason` 与 `maxTurn`、`turns`。
+  此前只有 `/x/headless/status`，它把记录投影成 `{type,seq,time,data}`，
+  丢掉顶层 `turn`/`step` —— 排查「轮询为什么看不见已结束的 turn」时，
+  投影本身把证据抹掉了。现在可直接 curl 拿原始记录。
+
+## v0.4.2
+
+- **`waitForTurn` 不再静默重试到超时。** 原实现读历史失败是
+  `catch { continue }`，而 `maxWaitMs` 默认 **1,700,000 ms（28 分钟）**。
+  实测：每次 `readHistory` 都失败的情况下，任务在服务端早已 `completed`，
+  调用方却要死等到 28 分钟后才拿到 `timeout` —— 从外部看就是「卡死」。
+  现在连续失败 3 次（约 4.5 s）即返回 `reasonKind: "read-failed"` 并带 `error`。
+
+- **任务快照透出失败原因。** `status` 增加 `reasonKind` 与 `error`。
+  只有 `TASK_STATE_FAILED` 时，外部无法区分「turn 被取消」「轮询超时」
+  「历史根本读不到」——最后一种是传输层 bug，调用方无能为力，必须可见。
+
+## v0.4.1
+
+- **修 Windows 重启静默失败（Desktop 非提升场景）。**
+  launcher 原写死 `New-ScheduledTaskPrincipal -RunLevel Highest`，而注册
+  Highest 任务需要提升令牌。当 Desktop shell 由 `Interactive + Limited`
+  的计划任务拉起时（`DSH-DESKTOP-START` 就是 `RunLevel=Limited`），
+  宿主进程非提升，注册被拒：
+
+  ```
+  Register-ScheduledTask : 拒绝访问
+  HRESULT 0x80070005 (E_ACCESSDENIED)
+  ```
+
+  而 `spawnDesktopRestart` 只把它变成 `console.warn` + `scheduled:false`，
+  真实报错从不外传 —— 卡片上只能看到「失败」。
+
+  更进一步：即使注册能过，`Highest` 也是错的目标态 —— 重启后的 shell
+  继承任务等级，从 Limited 宿主请求 Highest 等于把 dsh 悄悄提权。
+  现在读活令牌决定 `RunLevel`（`IsInRole Administrator` → `Highest` / `Limited`），
+  与当前进程等级一致，非提升也能注册，也不改变重启后的等级。
+
+- **响应体加 `detail`**，把 powershell 原始输出带给调用方。
+
+  实测（240 桌面版）：
+
+  | 项 | 修复前 | 修复后 |
+  |---|---|---|
+  | 响应 | `scheduled:false` | `scheduled:true` + `detail="OK sid=… level=Limited"` |
+  | 进程 | 5 个 pid 不变 | 全部更换 |
+  | 端口 | 无变化 | 61318 → 60844，新端口 health ok |
+  | helper 日志 | 无 | `start→found=5→stop→left=0→relaunched→task-removed→done` |
+
+  定位手法值得留档：同一 launcher 脚本，用 `Highest` 执行成功、用 `Limited`
+  执行报 `0x80070005`，两次只差 RunLevel，故根因唯一。
+
 ## v0.4.0
 
 - **新增 A2A v1.0 服务端，挂在 `/a2a` 前缀下**，与 `/x/*` 并存、互不影响。
