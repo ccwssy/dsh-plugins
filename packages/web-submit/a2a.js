@@ -40,11 +40,29 @@ export const TASK_STATE_COMPLETED = "TASK_STATE_COMPLETED";
 export const TASK_STATE_CANCELED = "TASK_STATE_CANCELED";
 export const TASK_STATE_FAILED = "TASK_STATE_FAILED";
 
-/** How many records one history read asks for; only the tail is needed. */
-const HISTORY_PAGE = 120;
+/**
+ * How many records one history read asks for.
+ *
+ * 120 was too small in practice: a session with tool calls produces many
+ * records per turn (each request/header, step/start, step/end, inbox splice),
+ * so turn N's `turn/end` can sit past a 120-record tail and the poll then
+ * loops forever on a turn that already finished. 400 leaves room for a
+ * tool-heavy turn without making the read expensive.
+ */
+const HISTORY_PAGE = 400;
 
 /** Give up (rather than hang) when a push-notification receiver is slow. */
 const PUSH_TIMEOUT_MS = 10_000;
+
+/**
+ * How many consecutive history-read failures end the wait.
+ *
+ * Three at the default 1500 ms poll is ~4.5 s — long enough to ride out one
+ * slow read, short enough that a permanently broken transport (401, wrong
+ * endpoint, dead session) fails the task in seconds instead of holding the
+ * caller for the full `maxWaitMs`.
+ */
+const MAX_READ_FAILURES = 3;
 
 /**
  * A JSON-RPC level failure raised inside a method handler. The HTTP layer
@@ -360,7 +378,7 @@ export function buildAgentCard(options) {
 export function taskSnapshot(task) {
   const text = typeof task.text === "string" ? task.text : "";
   const parts = [{ text, mediaType: "text/plain" }];
-  return {
+  const snapshot = {
     id: task.id,
     contextId: task.contextId,
     status: {
@@ -375,6 +393,17 @@ export function taskSnapshot(task) {
     },
     artifacts: [{ artifactId: task.id + "-artifact", parts }],
   };
+  // A failed task must say WHY. `state: TASK_STATE_FAILED` alone is
+  // indistinguishable between "the turn was cancelled", "the poll timed out"
+  // and "history could not be read at all" — the last one is a transport bug
+  // the caller can do nothing about, so it has to be visible.
+  if (task.reasonKind !== void 0 && task.reasonKind !== null) {
+    snapshot.status.reasonKind = task.reasonKind;
+  }
+  if (typeof task.error === "string" && task.error !== "") {
+    snapshot.status.error = task.error;
+  }
+  return snapshot;
 }
 
 /** Plugin version, read from this package's own manifest (never hard-coded). */
@@ -572,16 +601,50 @@ export function mountA2A(options = {}) {
     return maxTurn(history.events || []);
   }
 
-  /** Poll the session until a turn past "mark" ends. */
+  /**
+   * Poll the session until a turn past "mark" ends.
+   *
+   * A read failure must NOT be retried silently until the deadline. Measured on
+   * a Desktop host: every `readHistory` call answered HTTP 401, the old
+   * `catch { continue }` swallowed it, and the caller sat on a 28-minute poll
+   * while the turn had already finished server-side — the answer existed, the
+   * poll just could never see it. One failure is a hiccup; a few in a row mean
+   * the transport cannot read history at all, so surface it as `read-failed`.
+   */
   async function waitForTurn(sessionId, mark) {
     const deadline = Date.now() + maxWaitMs;
+    let lastError = null;
+    let consecutiveFailures = 0;
     while (Date.now() < deadline) {
       await sleep(pollIntervalMs);
       let history;
       try {
         history = await deps.readHistory(sessionId, HISTORY_PAGE);
+        consecutiveFailures = 0;
       } catch (error) {
-        warn("history read failed for " + sessionId + ": " + String((error && error.message) || error));
+        lastError = error;
+        consecutiveFailures += 1;
+        warn(
+          "history read failed for " +
+            sessionId +
+            " (" +
+            consecutiveFailures +
+            "/" +
+            MAX_READ_FAILURES +
+            "): " +
+            String((error && error.message) || error),
+        );
+        if (consecutiveFailures >= MAX_READ_FAILURES) {
+          return {
+            done: true,
+            turn: null,
+            step: null,
+            text: "",
+            reasonKind: "read-failed",
+            endSeq: null,
+            error: String((lastError && lastError.message) || lastError),
+          };
+        }
         continue;
       }
       const resolved = resolveTurn(history.events || [], mark);
@@ -672,6 +735,9 @@ export function mountA2A(options = {}) {
         text: outcome.text,
         reasonKind: outcome.reasonKind,
         turn: outcome.turn,
+        // 带上失败原因：读历史失败与「turn 真的没结束」在外部看起来一样，
+        // 只有把 error 透出去才分得清是传输坏了还是任务卡了。
+        error: outcome.error === void 0 ? null : outcome.error,
       });
       void notifyPush(task);
       return { task, outcome, mark, session: resolved };
