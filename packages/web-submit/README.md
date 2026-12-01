@@ -562,6 +562,67 @@ zstdcat ~/.dsh/sessions/<workspace>/<sessionId>/session.v4.jsonl*.zstd |
 | `defaultPermission` | `""`(不套用) | 提交的会话默认套用的权限预设名;请求体带 `permission` 时以请求体为准 |
 | `allowUnsupportedDsh` | `false` | 宿主 dsh 超出支持范围时仍允许提交(默认拒绝,`409`);环境变量 `DSH_WEB_SUBMIT_ALLOW_UNSUPPORTED=1` 等价 |
 | `transport` | `"auto"` | `auto`(探测:gateway 优先)/`gateway`/`api`(强制);**设置 → 通用设置 → headless 通道**里可直接切换(volatile,写入即读);环境变量 `DSH_WEB_SUBMIT_TRANSPORT` 优先于配置 |
+| `a2aListenHost` | `"0.0.0.0"` | 独立 A2A 监听地址 |
+| `a2aListenPort` | `19912` | 独立 A2A 监听端口;`0` = 关闭独立监听 |
+| `a2aToken` | `""` | 独立监听的 Bearer token;空则读 `DSH_A2A_TOKEN`。**两者都为空则不启动监听** |
+| `a2aPeers` | `{}` | `a2a_call` 的对端表:`{ name: { url, token?, tokenFile? } }` |
+| `a2aPeerTimeoutMs` | `600000` | 单次对端调用超时(毫秒) |
+
+## 独立 A2A 监听 + `a2a_call` 工具
+
+宿主的 `ctx.webServer` 只绑 loopback(`dsh web --host` 也只接受单个具体地址),
+所以跨机 A2A **不能**借道 Web UI 的端口。v0.5.0 起插件自己开一个只跑 A2A
+的监听,并在 agent 侧注册一个工具,替代 `ask-peer.sh` / `ask-peer.py` 这类外壳脚本。
+
+### 独立监听
+
+```bash
+# 健康检查（要带 token）
+curl -s -H 'Authorization: Bearer <token>' http://127.0.0.1:19912/a2a/health
+# {"ok":true,"plugin":"dsh-web-submit","listen":{"host":"0.0.0.0","port":19912},"prefix":"/a2a","version":"0.5.0"}
+
+# 消息
+curl -s -X POST http://127.0.0.1:19912/a2a \
+  -H 'Authorization: Bearer <token>' \
+  -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"role":"ROLE_USER","parts":[{"text":"只回 收到"}]}}}'
+```
+
+要点:
+
+- **只暴露 A2A 前缀。** 同端口访问 `/`、`/x/headless/health` 一律 `404` ——
+  Web UI 不随 A2A 一起暴露到局域网。
+- **鉴权是 Bearer token,不是 Host 头。** 无 token / 错 token 一律 `401
+  {"ok":false,"error":"unauthorized"}`。因为 token 已承担访问控制,该监听
+  内部把 `a2a.js` 的 `isLoopbackHost` 换成恒真(源文件未改动),否则跨机请求
+  会在 `a2a.js` 里被判 `403`。
+- **没有 token 就不启动。** 端口对 LAN 可达,接受任意请求比不监听更糟,所以
+  插件在这种情况下 fail closed,只打印一条 warn。
+- **失败不影响 `/x`。** 端口被占用、token 缺失等只产生一条 `console.warn`,
+  Web UI 与 `/x` 面照常服务。端口被占用时请改 `a2aListenPort`,不要换成一个
+  "今天恰好空闲"的号写死。
+- **Windows 防火墙**需要放行该端口,这一步要管理员权限,由用户执行:
+  ```powershell
+  New-NetFirewallRule -DisplayName 'dsh A2A' -Direction Inbound -Protocol TCP -LocalPort 19912 -Action Allow
+  ```
+
+### `a2a_call` 工具
+
+在 dsh 会话里直接调用,不需要 shell:
+
+```jsonc
+// 参数
+{ "peer": "miao", "message": "看一下这个构建失败", "contextId": "<可选>", "cwd": "<可选>" }
+// 返回
+{ "text": "<对端正文>", "state": "TASK_STATE_COMPLETED", "taskId": "task-…", "contextId": "ctx-…" }
+```
+
+对端表由配置驱动(`a2aPeers`),改配置即可增删,不再有脚本里的硬编码 token;
+`tokenFile` 允许把 token 放在仓库外,每次调用现读,轮换后无需重载插件。同
+`contextId` 的多次调用在对端是同一段对话。
+
+工具从 `ctx.get("tools")` 取注册表,因此**没有**改动本插件的 `inject`;宿主
+没有工具注册表时只告警,`/x` 与 A2A 面不受影响。
 
 ## 变更历史
 
