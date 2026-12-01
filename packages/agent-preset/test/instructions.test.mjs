@@ -14,6 +14,7 @@ import { test } from 'node:test'
 
 import {
   DEFAULT_INSTRUCTION_FILE_CANDIDATES,
+  DEFAULT_PRESET_INSTRUCTION_FILE,
   DEFAULT_INSTRUCTIONS_MAX_BYTES,
   applyPresetOverrides,
   hostComposesInstructions,
@@ -126,4 +127,56 @@ test('row level settings still apply alongside instructions', () => {
   assert.equal(out.find(r => r.id === 'agent-instructions').disabled, undefined)
   const paging = out.find(r => r.id === 'paging')
   assert.deepEqual(paging.config.pagedToolPatterns, [])
+})
+
+// ── the preset-owned instruction row ────────────────────────────────────────
+
+/** Rows including the preset-owned instructions row, by its real id. */
+const rowsWithPresetInstructions = extra => [
+  ...rowsWith(),
+  {
+    id: 'preset-instructions',
+    name: './instructions.mjs',
+    config: { file: 'qingyu/AGENTS.md', maxBytes: 65536 },
+    ...extra,
+  },
+]
+
+test('the preset instruction row ships enabled with the documented defaults', () => {
+  const values = resolveConfig(undefined)
+  assert.equal(values.presetInstructions, true)
+  assert.equal(values.presetInstructionFile, DEFAULT_PRESET_INSTRUCTION_FILE)
+  assert.equal(values.presetInstructionsMaxBytes, DEFAULT_INSTRUCTIONS_MAX_BYTES)
+
+  const [row] = applyPresetOverrides(rowsWithPresetInstructions(), values)
+    .filter(r => r.id === 'preset-instructions')
+  assert.notEqual(row.disabled, true)
+  assert.equal(row.config.file, 'qingyu/AGENTS.md')
+  assert.equal(row.config.maxBytes, DEFAULT_INSTRUCTIONS_MAX_BYTES)
+})
+
+test('presetInstructions:false undeclares the row', () => {
+  const [row] = applyPresetOverrides(rowsWithPresetInstructions(), resolveConfig({ presetInstructions: false }))
+    .filter(r => r.id === 'preset-instructions')
+  assert.equal(row.disabled, true)
+})
+
+test('a configured file and budget reach the preset instruction row', () => {
+  const values = resolveConfig({ presetInstructionFile: '/abs/own.md', presetInstructionsMaxBytes: 4096 })
+  const [row] = applyPresetOverrides(rowsWithPresetInstructions(), values)
+    .filter(r => r.id === 'preset-instructions')
+  assert.equal(row.config.file, '/abs/own.md')
+  assert.equal(row.config.maxBytes, 4096)
+})
+
+test('preset instructions and the loader row are configured independently', () => {
+  // Turning the deployment-wide loader off must NOT take the preset file with it.
+  const out = applyPresetOverrides(rowsWithPresetInstructions(), resolveConfig({ instructions: false }))
+  assert.equal(out.find(r => r.id === 'agent-instructions').disabled, true)
+  assert.notEqual(out.find(r => r.id === 'preset-instructions').disabled, true)
+
+  // And the reverse.
+  const reverse = applyPresetOverrides(rowsWithPresetInstructions(), resolveConfig({ presetInstructions: false }))
+  assert.equal(reverse.find(r => r.id === 'agent-instructions').disabled, undefined)
+  assert.equal(reverse.find(r => r.id === 'preset-instructions').disabled, true)
 })
