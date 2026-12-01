@@ -114,6 +114,20 @@ test('display path prefers ~/ over an absolute home path', () => {
   assert.equal(displayPath(resolveConfig({ file: inside })), '~/.dsh/qingyu/AGENTS.md')
 })
 
+test('display path renders an explicit DSH_HOME as $DSH_HOME', () => {
+  // The loader labels a non-default root by the variable, not by `~`; matching
+  // it keeps the block readable on deployments whose home is not under the OS home.
+  const previous = process.env.DSH_HOME
+  try {
+    process.env.DSH_HOME = '/srv/harness'
+    assert.equal(displayPath(resolveConfig({ file: '/srv/harness/qingyu/AGENTS.md' })), '$DSH_HOME/qingyu/AGENTS.md')
+    assert.equal(displayPath(resolveConfig({ file: '/other/own.md' })), '/other/own.md')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+  }
+})
+
 test('non-boolean and non-positive options are rejected', () => {
   assert.throws(() => resolveConfig({ enabled: 'yes' }), /must be a boolean/)
   assert.throws(() => resolveConfig({ maxBytes: 0 }), /must be an integer >= 1/)

@@ -110,15 +110,28 @@ export function instructionPath(settings) {
 }
 
 /**
- * Model-facing label for the file, preferring `~/` over an absolute home path
- * so the block reads like the loader's own `~/.dsh/AGENTS.md` line.
+ * Model-facing label for the file, preferring a symbolic root over an absolute
+ * path so the block reads like the loader's own `~/.dsh/AGENTS.md` line.
+ *
+ * Two shortenings, in this order: an explicit `$DSH_HOME` renders as
+ * `$DSH_HOME/...` (the loader does the same for a non-default root), and a home
+ * directory prefix renders as `~/...`. Anything else stays absolute.
  * @param settings - resolved settings.
  * @returns a display path.
  */
 export function displayPath(settings) {
   const absolute = instructionPath(settings)
+  const configured = process.env.DSH_HOME
+  if (typeof configured === 'string' && configured.trim() !== '') {
+    const root = resolve(configured)
+    if (absolute.startsWith(`${root}/`) || absolute.startsWith(`${root}\\`)) {
+      return `$DSH_HOME${absolute.slice(root.length)}`
+    }
+  }
   const home = homedir()
-  return absolute.startsWith(`${home}/`) ? `~${absolute.slice(home.length)}` : absolute
+  return absolute.startsWith(`${home}/`) || absolute.startsWith(`${home}\\`)
+    ? `~${absolute.slice(home.length)}`
+    : absolute
 }
 
 /**
