@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # dsh-headless-shim.sh — 让 `dsh headless "任务"` 走 dsh-web-submit(POST /x/headless)
 #
+# 版本:见下方 SHIM_VERSION 常量（`dsh --shim-version` 可查）。
+#      `--version` 仍透传给真实 dsh，保持「dsh 的版本」这一语义不被篡改。
+#
 # 为什么需要它
 #   插件只提供 HTTP 端点;`dsh headless` 这个命令本身由 dsh 的 CLI 层解析,
 #   在插件加载之前就决定了要起一个独立进程 —— 插件无权改变这一点。
@@ -15,6 +18,9 @@
 #
 # 不要覆盖系统级 dsh:systemd/服务单元通常用绝对路径启动,本来就不经过本脚本。
 # 卸载:rm ~/.local/bin/dsh
+#
+# 本脚本自身的版本:`dsh --shim-version`(`--version` 仍透传给真实 dsh,
+# 因为那是问 dsh 本体,不是问本脚本)。
 #
 # 透传规则
 #   - 非 headless 子命令(`dsh web`、`dsh plugin ...` 等)一律原样交给真实 dsh
@@ -58,6 +64,10 @@
 
 set -uo pipefail
 
+# SHIM_VERSION 是本脚本自身的版本，与 dsh 本体版本无关。
+# 升到 1.0.0 是为了可追溯：此前无版本号，无法判断装的是哪一版。
+SHIM_VERSION="1.0.0"
+
 BASE="${DSH_WEB_SUBMIT_URL:-http://127.0.0.1:3080}"
 
 fail() { echo "dsh: headless shim: $*" >&2; exit 1; }
@@ -91,6 +101,13 @@ else
 fi
 
 orig=("$@")
+
+# ---- 自身版本查询（不透传：`dsh --version` 问的是 dsh 本体，语义不同）----
+for a in "$@"; do
+  case "$a" in
+    --shim-version) echo "dsh-headless-shim $SHIM_VERSION"; exit 0 ;;
+  esac
+done
 
 # ---- 判断是否 headless 调用 ----
 headless=0
