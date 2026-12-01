@@ -201,6 +201,31 @@
     keepPlanPolicy: true
     includeWorkspaceLine: true
 
+# ── preset-scoped instructions ──────────────────────────────────────────────
+
+# ONE preset-owned instruction file, injected once per session.
+#
+# WHY THIS ROW EXISTS: `@deepseek-ai/dsh-agent-instructions` reads the
+# user-global chain from a FIXED path (`$DSH_HOME/AGENTS.md`) with no per-preset
+# knob, so anything written there reaches every preset that mounts a loader —
+# standard, ptc, minimal included. A deployment persona (identity, attribution,
+# dispatch protocol) parked in that file therefore contaminates every other
+# mode. This row is the way to have it in exactly one preset.
+#
+# The split this preset expects:
+#   $DSH_HOME/AGENTS.md        — only what applies to EVERY preset
+#                                (language rules, research-first discipline)
+#   $DSH_HOME/qingyu/AGENTS.md — this mode's own prose (persona, attribution,
+#                                dispatch protocol, peer channels)
+#
+# Both files are ordinary markdown; nothing here is deployment-specific. Set
+# `enabled: false` to drop the block, or point `file` at another path.
+- id: preset-instructions
+  name: ./instructions.mjs
+  config:
+    file: qingyu/AGENTS.md
+    maxBytes: 65536
+
 # ── session surface ─────────────────────────────────────────────────────────
 
 # Per-session tool restriction for high-fan-out families, plus the

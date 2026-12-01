@@ -51,6 +51,13 @@ const PRESENTATION_ROW_ID = 'tool-executor-ptc'
 const PAGING_ROW_ID = 'paging'
 
 /**
+ * Row that injects this preset's OWN instruction file (the `qingyu/AGENTS.md`
+ * split described in that row's comments). Distinct from `agent-instructions`,
+ * which owns the deployment-wide chains the loader reads for every preset.
+ */
+const PRESET_INSTRUCTIONS_ROW_ID = 'preset-instructions'
+
+/**
  * Row that loads the workspace instruction chain (AGENTS.md and friends).
  * Declared by the preset because the Web bundle disables the host row: a
  * session's instruction loading follows the preset it selects.
@@ -84,6 +91,19 @@ export const DEFAULT_INSTRUCTIONS_MAX_BYTES = 65536
  * separate local-overlay list, so one config key governs the whole order.
  */
 export const DEFAULT_INSTRUCTION_FILE_CANDIDATES = ['AGENTS.md', 'CLAUDE.md', 'AGENTS.local.md', 'CLAUDE.local.md']
+
+/**
+ * Default path of THIS preset's own instruction file, relative to the harness
+ * home (`$DSH_HOME` or `~/.dsh`).
+ *
+ * Why a second file at all: the loader's user-global chain is a fixed path, so
+ * anything written there reaches every preset — a deployment persona parked in
+ * `$DSH_HOME/AGENTS.md` therefore contaminates standard / ptc / minimal too.
+ * The split this default encodes: `$DSH_HOME/AGENTS.md` carries only rules that
+ * hold for every preset, and `$DSH_HOME/qingyu/AGENTS.md` carries this mode's
+ * persona, attribution, and dispatch protocol.
+ */
+export const DEFAULT_PRESET_INSTRUCTION_FILE = 'qingyu/AGENTS.md'
 
 /**
  * Absolute path of the bundled preset directory: the composition, the display
@@ -205,6 +225,9 @@ export function resolveConfig(config) {
     instructions: booleanOption(readField(config?.instructions, undefined), 'instructions', true),
     instructionsMaxBytes: positiveIntegerOption(readField(config?.instructionsMaxBytes, undefined), 'instructionsMaxBytes', DEFAULT_INSTRUCTIONS_MAX_BYTES),
     instructionFileCandidates: stringListOption(readField(config?.instructionFileCandidates, undefined), 'instructionFileCandidates', DEFAULT_INSTRUCTION_FILE_CANDIDATES),
+    presetInstructions: booleanOption(readField(config?.presetInstructions, undefined), 'presetInstructions', true),
+    presetInstructionFile: stringOption(readField(config?.presetInstructionFile, undefined), 'presetInstructionFile', DEFAULT_PRESET_INSTRUCTION_FILE),
+    presetInstructionsMaxBytes: positiveIntegerOption(readField(config?.presetInstructionsMaxBytes, undefined), 'presetInstructionsMaxBytes', DEFAULT_INSTRUCTIONS_MAX_BYTES),
   }
 }
 
@@ -304,6 +327,21 @@ export function applyPresetOverrides(rows, values, options = {}) {
         return { ...row, disabled: true, config }
       }
       return { ...row, config }
+    }
+    if (row.id === PRESET_INSTRUCTIONS_ROW_ID) {
+      if (!values.presetInstructions) {
+        // Same reasoning as the loader row: an undeclared row is the honest
+        // "off". A zero budget would still mount a reader.
+        return { ...row, disabled: true }
+      }
+      return {
+        ...row,
+        config: {
+          ...row.config,
+          file: values.presetInstructionFile,
+          maxBytes: values.presetInstructionsMaxBytes,
+        },
+      }
     }
     return row
   })

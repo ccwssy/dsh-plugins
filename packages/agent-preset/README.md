@@ -166,6 +166,20 @@ zstd -dc ~/.dsh/sessions/<cwd-key>/session-*/session.v4.jsonl.zstd \
 | `instructions` | boolean | `true` | 是否加载工作区指令文件（`AGENTS.md` 等）。`false` = 该行不声明，会话读不到任何指令文件 |
 | `instructionsMaxBytes` | integer >= 1 | `65536` | 每条指令链（用户全局 / 项目）的字节预算，与 harness 默认一致 |
 | `instructionFileCandidates` | string[] | `['AGENTS.md','CLAUDE.md','AGENTS.local.md','CLAUDE.local.md']` | 每个目录内按序探测的文件名，从宽到具体 |
+| `presetInstructions` | boolean | `true` | 是否注入本预设**专属**的指令文件（`preset-instructions` 行）。`false` = 该行不声明 |
+| `presetInstructionFile` | string | `'qingyu/AGENTS.md'` | 专属指令文件路径，相对 `$DSH_HOME`（`~/.dsh`）；绝对路径原样使用 |
+| `presetInstructionsMaxBytes` | integer >= 1 | `65536` | 专属指令文件的字节上限，超限视为缺失并告警一次 |
+
+**为什么要分两个指令文件**：`agent-instructions` 的用户全局链是**硬编码路径**
+（`$DSH_HOME/AGENTS.md` + `<agentsHome>/AGENTS.md`），没有按预设区分的开关 —— 写在里面的东西
+对**所有**挂载了加载器的预设生效（青羽、官方 standard / ptc / minimal、梁神）。所以：
+
+| 文件 | 放什么 | 谁读 |
+|---|---|---|
+| `$DSH_HOME/AGENTS.md` | 对所有预设都成立的规矩：语言要求、调研优先 | 所有预设（加载器） |
+| `$DSH_HOME/qingyu/AGENTS.md` | 本模式专有：persona、身份、落款、派工协议、对等通道 | 只有青羽（`preset-instructions` 行） |
+
+把部署身份写进前者的效果是污染其他模式；写进后者才是「只在青羽生效」。
 
 预设**内部**还有两个可调项，写在 `presets/qingyu/agent.cordis.yml` 的对应行里，
 或在 profile patch 里按行 id 覆盖：

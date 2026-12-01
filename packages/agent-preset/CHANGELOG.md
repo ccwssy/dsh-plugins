@@ -2,6 +2,35 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v0.4.0
+
+- **新增 `preset-instructions` 行：本预设专属指令文件，不再借道用户全局链。**
+  根因在 `@deepseek-ai/dsh-agent-instructions`：用户全局指令的文件名与路径是**硬编码**的
+  （`USER_GLOBAL_FILE = 'AGENTS.md'`、`$DSH_HOME/AGENTS.md` + `<agentsHome>/AGENTS.md`），
+  它没有任何「按预设区分」的开关。于是任何声明了加载器的预设（青羽、官方 standard / ptc /
+  minimal、梁神）都会读到**同一份** `~/.dsh/AGENTS.md`：把部署 persona（身份、落款、派工协议）
+  写在那里，就等于对所有预设生效 —— 这正是「污染其他预设」的机制本身。
+
+  解法不是改加载器，而是**分文件 + 在预设内自注入**：
+  `$DSH_HOME/AGENTS.md` 只留「对所有预设都成立」的规矩（语言、调研优先），
+  本模式专有的散文搬到 `$DSH_HOME/qingyu/AGENTS.md`，由新增的 `presets/qingyu/instructions.mjs`
+  在 `agent/pre-step` 里作为一条 user 消息注入 —— 与加载器自己用的通道、`<system-reminder>`
+  框架一致，因此对模型权威性相同，且只花一次 token。
+
+  为什么不改写加载器渲染出的消息：那要依赖它的内部版式和 `syncInbox` 的对账状态；
+  追加一条消息两样都不碰，加载器继续独占全局链与项目链。
+
+  触发时机与生命周期：每会话一次，落在第一个**放行**的 step 上（`prepend: true`，
+  `await next()` 之后能看到下游全部结果）。标记挂 `Session` 而非 `Agent`，恢复会话不会重复注入；
+  `compaction/end` 会清标记 —— 压缩丢掉了它搭乘的那段历史，不重注的话会话后半程会静默失去 persona。
+
+  配置：`presetInstructions`（默认 `true`）、`presetInstructionFile`（默认 `qingyu/AGENTS.md`，
+  相对 `$DSH_HOME`，也接受绝对路径）、`presetInstructionsMaxBytes`（默认 `65536`）。
+  按 `stat` 的 mtime+size 缓存读盘，文件缺失只告警一次、不打断 step。
+
+  行 id 用 `preset-instructions` 而不是 `instructions`，避免与本包既有的
+  `instructions`（控制 `agent-instructions` 那一行）配置键混淆。
+
 ## v0.3.5
 
 - **补 `delegation` 组行：`subagent` 成为一等工具，不再靠 shell 拉起第二个 dsh 进程。**
