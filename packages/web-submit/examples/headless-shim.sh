@@ -69,7 +69,7 @@ set -uo pipefail
 # 1.0.1：修回退丢 stdin —— `-`/管道形态下任务已被本脚本 cat 走，回退时
 #        必须把它作为位置参数补回，否则真 CLI 收到空 stdin 只报
 #        "a task is required"（2026-12-02 实测，Go 桥 headless 回落全程踩到）。
-SHIM_VERSION="1.0.1"
+SHIM_VERSION="1.1.0"
 
 BASE="${DSH_WEB_SUBMIT_URL:-http://127.0.0.1:3080}"
 

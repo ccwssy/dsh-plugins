@@ -54,14 +54,16 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 // 退出码，与 .sh 版对齐
 const (
@@ -218,14 +220,19 @@ func run() int {
 
 	base, err := resolveBaseURL(o.baseURL)
 	if err != nil {
-		errf("%v", err)
-		return exitFail
+		// 插件不可达 → 回退真实 CLI（契约 C4），而不是直接失败。
+		return fallbackOrFail(o, err)
 	}
 
 	sid, err := submit(base, o)
 	if err != nil {
-		errf("%v", err)
-		return exitFail
+		// 只有传输层失败才算「插件不可用」。插件**在**但拒收这次提交（参数错、
+		// 版本不匹配）不是不可用，回退会掩盖真实错误并把同一个问题带进真 CLI。
+		if isSubmitRejection(err) {
+			errf("%v", err)
+			return exitFail
+		}
+		return fallbackOrFail(o, err)
 	}
 	if !o.quiet {
 		errf("sessionId=%s (visible in the dsh Web UI)", sid)
@@ -236,33 +243,66 @@ func run() int {
 
 // ---------------------------------------------------------------- 基地址
 
-func pluginHealthy(base string) bool {
+// pluginHealth 探活，返回三态（契约 C3）。
+//
+//	"ok"   —— 200 且 ok:true，明确可用
+//	"old"  —— 404：旧版插件没有 health 端点，仍可能可用，交给提交判定
+//	"down" —— 连接失败 / 超时 / 其它状态码：不可用
+func pluginHealth(base string) string {
 	resp, err := httpClient.Get(strings.TrimRight(base, "/") + "/x/headless/health")
 	if err != nil {
-		return false
+		return "down"
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "old"
+	}
 	if resp.StatusCode != http.StatusOK {
-		return false
+		return "down"
 	}
 	var h struct {
 		OK bool `json:"ok"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&h); err != nil {
-		return false
+		return "down"
 	}
-	return h.OK
+	if !h.OK {
+		return "down"
+	}
+	return "ok"
+}
+
+func pluginHealthy(base string) bool {
+	return pluginHealth(base) == "ok"
+}
+
+// noDiscover 报告是否禁止自动探测（契约 C3 的 DSH_HEADLESS_NO_DISCOVER）。
+func noDiscover() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("DSH_HEADLESS_NO_DISCOVER"))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
 }
 
 // resolveBaseURL 解析插件基地址。显式值(参数/环境变量)探活失败时回落自动探测
 // —— Windows 桌面版端口随机，硬编码必然过期。
+//
+// 旧版插件（health 404）的地址必须被接受：那是「未知」不是「不可用」，后面提交
+// 会给出真正的答案（契约 C3）。
 func resolveBaseURL(explicit string) (string, error) {
 	if explicit != "" {
 		cand := strings.TrimRight(explicit, "/")
-		if pluginHealthy(cand) {
+		state := pluginHealth(cand)
+		if state == "ok" || state == "old" {
 			return cand, nil
 		}
+		if noDiscover() {
+			return "", fmt.Errorf("plugin not reachable at %s (auto-detection disabled)", cand)
+		}
 		errf("%s has no healthy /x/headless/health; falling back to auto-detection", cand)
+	} else if noDiscover() {
+		return "", errors.New("plugin address not given and auto-detection is disabled")
 	}
 
 	ports := discoverHarnessPorts()
@@ -273,7 +313,7 @@ func resolveBaseURL(explicit string) (string, error) {
 		}
 		seen[p] = true
 		cand := "http://127.0.0.1:" + strconv.Itoa(p)
-		if pluginHealthy(cand) {
+		if state := pluginHealth(cand); state == "ok" || state == "old" {
 			return cand, nil
 		}
 	}
@@ -290,6 +330,162 @@ func discoverHarnessPorts() []int {
 	}
 	ports = append(ports, fallbackPorts...)
 	return ports
+}
+
+// isSubmitRejection 报告这个错误是「插件拒收」而不是「插件不可达」。
+//
+// 区别重要：插件在、只是不接受这次提交（参数错、版本不匹配）时回退，会把真实
+// 错误掩盖成真 CLI 的「未知参数」。只有传输层失败才值得回退（契约 C4）。
+func isSubmitRejection(err error) bool {
+	msg := err.Error()
+	return strings.HasPrefix(msg, "submit rejected") || strings.HasPrefix(msg, "parse submit response")
+}
+
+// ---------------------------------------------------------------- 回退真实 CLI
+
+// pluginOnlyFlags 是插件专属选项，真实 CLI 不认，回退时绝不转发（契约 C4.5）。
+var pluginOnlyFlags = map[string]bool{
+	"-preset": true, "--preset": true,
+	"-permission": true, "--permission": true,
+	"-provider": true, "--provider": true,
+	"-model": true, "--model": true,
+	"-effort": true, "--effort": true, "-reasoning-effort": true,
+	"-timeout": true, "--timeout": true,
+	"-wait-done": true, "--wait-done": true,
+	"-done-dir": true, "--done-dir": true,
+	"-base-url": true, "--base-url": true,
+	"-quiet": true, "--quiet": true,
+}
+
+// realDsh 定位真实 dsh（契约 C4）。顺序：DSH_HEADLESS_CLI → 常见安装位置 → PATH。
+func realDsh() (string, error) {
+	if explicit := strings.TrimSpace(os.Getenv("DSH_HEADLESS_CLI")); explicit != "" {
+		if st, err := os.Stat(explicit); err != nil || st.IsDir() {
+			return "", fmt.Errorf("DSH_HEADLESS_CLI is not executable: %s", explicit)
+		}
+		if sameAsSelf(explicit) {
+			return "", fmt.Errorf("DSH_HEADLESS_CLI points at this shim itself: %s", explicit)
+		}
+		return explicit, nil
+	}
+
+	var candidates []string
+	if runtime.GOOS == "windows" {
+		candidates = append(candidates,
+			`I:\dsh\resources\runtime\cli\bin\dsh.cmd`,
+			filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "dsh", "dsh.cmd"),
+		)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, filepath.Join(home, ".npm-global", "bin", "dsh"))
+	}
+	candidates = append(candidates, "/usr/local/bin/dsh", "/opt/homebrew/bin/dsh", "/usr/bin/dsh")
+
+	for _, cand := range candidates {
+		if cand == "" {
+			continue
+		}
+		st, err := os.Stat(cand)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		if sameAsSelf(cand) {
+			continue
+		}
+		return cand, nil
+	}
+	if found, err := exec.LookPath("dsh"); err == nil && !sameAsSelf(found) {
+		return found, nil
+	}
+	return "", nil
+}
+
+func sameAsSelf(path string) bool {
+	self, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	a, err1 := filepath.Abs(path)
+	b, err2 := filepath.Abs(self)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return a == b
+}
+
+// filteredPassthrough 去掉 argv 里的插件专属选项（含它们的值），其余保留。
+//
+// 只在「没有任务文本、要原样透传」时用（契约 C4.5）：真 CLI 不认
+// `-preset` / `-timeout` 这类选项，转过去会把「插件不可用」变成「未知参数」，
+// 掩盖真正的原因。
+func filteredPassthrough(argv []string) []string {
+	out := make([]string, 0, len(argv))
+	skipNext := false
+	for _, arg := range argv {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		name := arg
+		if idx := strings.IndexByte(arg, '='); idx > 0 {
+			name = arg[:idx]
+		}
+		if pluginOnlyFlags[name] {
+			// `-name=value` 是自包含的；`-name value` 还要吃掉后面那个值。
+			if !strings.ContainsRune(arg, '=') {
+				skipNext = true
+			}
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+// fallbackOrFail 在插件不可用时回退真实 CLI，并 exec 它（契约 C4）。
+//
+// stdin 形态下任务已经被本程序读走，所以必须把 o.task 作为**位置参数**补回去 ——
+// 否则真实 CLI 收到一个已读空的 stdin，只报 `a task is required`，整条降级路径
+// 静默失效（`.sh` 1.0.1 修的是同一个坑）。只补 task：插件专属选项真 CLI 不认。
+func fallbackOrFail(o *options, cause error) int {
+	binary, err := realDsh()
+	if err != nil {
+		errf("%v", err)
+		return exitFail
+	}
+	if binary == "" {
+		errf("plugin unavailable (%v) and real dsh not found", cause)
+		return exitFail
+	}
+	errf("plugin unavailable (%v); falling back to dsh headless CLI", cause)
+
+	argv := []string{binary, "--profile", "headless"}
+	if strings.TrimSpace(o.task) != "" {
+		if o.workDir != "" {
+			if err := os.Chdir(o.workDir); err != nil {
+				errf("cannot enter %s: %v", o.workDir, err)
+			}
+		}
+		argv = append(argv, o.task)
+	} else {
+		// 没有任务文本时原样透传收到的参数，但必须把插件专属选项剔掉：
+		// 真 CLI 不认，转过去只会把「插件不可用」变成「未知参数」（契约 C4.5）。
+		argv = append(argv, filteredPassthrough(os.Args[1:])...)
+	}
+	// 真 CLI 不接受 exec 之外的形态：syscall.Exec 在 Windows 上不可用，
+	// 所以统一用 os/exec 起子进程并把三个标准流直接接过去。
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		if exit, ok := err.(*exec.ExitError); ok {
+			return exit.ExitCode()
+		}
+		errf("running the real dsh failed: %v", err)
+		return exitFail
+	}
+	return exitOK
 }
 
 // ---------------------------------------------------------------- 提交

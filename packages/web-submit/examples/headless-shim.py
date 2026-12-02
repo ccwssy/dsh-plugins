@@ -65,6 +65,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -73,7 +74,7 @@ import urllib.parse
 import urllib.request
 
 # 版本号单一定义点(与 Go 版同号)
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 # 退出码，与 .sh / .go 版对齐
 EXIT_OK = 0  # turn/end completed，或(带 -wait-done 时)见到本会话信封
@@ -332,33 +333,70 @@ def stdin_is_terminal():
 # ---------------------------------------------------------------- 基地址
 
 
-def plugin_healthy(base):
-    """探活：GET {base}/x/headless/health，200 且 ok=true 才算命中。"""
+def plugin_health(base):
+    """探活，返回三态（契约 C3）。
+
+    `ok`    —— 200 且 ok:true，明确可用
+    `old`   —— 404：旧版插件没有 health 端点，**仍可能可用**，交给提交判定
+    `down`  —— 连接失败 / 超时 / 其它状态码：不可用
+    """
     url = base.rstrip("/") + "/x/headless/health"
     try:
         with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_HEALTH) as resp:
+            if resp.status == 404:
+                return "old"
             if resp.status != 200:
-                return False
+                return "down"
             raw = resp.read(SUBMIT_MAX_BYTES)
-    except Exception:  # 连接失败 / 超时 / HTTP 错误一律视为不健康
-        return False
+    except urllib.error.HTTPError as exc:
+        # urlopen 把 404 抛成 HTTPError，不是返回码
+        return "old" if exc.code == 404 else "down"
+    except Exception:  # 连接失败 / 超时
+        return "down"
     try:
         payload = json.loads(raw.decode("utf-8", "replace"))
     except ValueError:
-        return False
-    return isinstance(payload, dict) and payload.get("ok") is True
+        return "down"
+    return "ok" if isinstance(payload, dict) and payload.get("ok") is True else "down"
+
+
+def plugin_healthy(base):
+    """兼容旧调用点：只有明确可用才算健康。
+
+    旧版插件的 404 在这里是 False，但 `resolve_base_url` 已经用三态判定把它接住了
+    —— 先用三态筛地址，再用本函数做最终确认。
+    """
+    return plugin_health(base) == "ok"
+
+
+def no_discover():
+    """是否禁止自动探测（`DSH_HEADLESS_NO_DISCOVER=1`）。
+
+    两个用途：测试要确定性地模拟「插件不可用」；运维要把流量锁死在指定的一个
+    实例上（本机同时跑多个 dsh 时，扫到的可能不是想要的那个）。
+    """
+    return os.environ.get("DSH_HEADLESS_NO_DISCOVER", "").strip() in ("1", "true", "yes")
 
 
 def resolve_base_url(explicit):
     """解析插件基地址。显式值(参数/环境变量)探活失败时回落自动探测。
 
     Windows 桌面版的 web 端口每次启动都变，硬编码必然过期，所以这条回落不能省。
+    显式地址可用时它同时把自动探测关掉——给定了就用给定的，不再扫本机。
+
+    旧版插件（health 404）的地址**必须被接受**：那是「未知」不是「不可用」，
+    后面提交会给出真正的答案（契约 C3）。
     """
     if explicit:
         candidate = explicit.rstrip("/")
-        if plugin_healthy(candidate):
+        state = plugin_health(candidate)
+        if state in ("ok", "old"):
             return candidate
+        if no_discover():
+            raise ShimError("plugin not reachable at %s (auto-detection disabled)" % candidate)
         errf("%s has no healthy /x/headless/health; falling back to auto-detection" % candidate)
+    elif no_discover():
+        raise ShimError("plugin address not given and auto-detection is disabled")
 
     seen = set()
     for port in discover_harness_ports():
@@ -366,7 +404,7 @@ def resolve_base_url(explicit):
             continue
         seen.add(port)
         candidate = "http://127.0.0.1:%d" % port
-        if plugin_healthy(candidate):
+        if plugin_health(candidate) in ("ok", "old"):
             return candidate
 
     raise ShimError(
@@ -799,6 +837,91 @@ def wait_for_completion(base, session_id, options):
 # ---------------------------------------------------------------- 主流程
 
 
+# ---------------------------------------------------------------- 回退真实 CLI
+
+# 插件专属选项：真实 CLI 不认，回退时绝不转发（契约 C4.5）。
+PLUGIN_ONLY_FLAGS = {
+    "-preset", "--preset",
+    "-permission", "--permission",
+    "-provider", "--provider",
+    "-model", "--model",
+    "-effort", "--effort", "--reasoning-effort",
+    "-timeout", "--timeout",
+    "-wait-done", "--wait-done",
+    "-done-dir", "--done-dir",
+    "-base-url", "--base-url",
+    "-quiet", "--quiet",
+}
+
+
+def real_dsh():
+    """定位真实 dsh（契约 C4）。
+
+    顺序：`DSH_HEADLESS_CLI` → 常见安装位置 → PATH（排除自身）。
+    找到的必须可执行且不是本文件自己，否则回退会变成自我递归。
+    """
+    explicit = os.environ.get("DSH_HEADLESS_CLI", "").strip()
+    if explicit:
+        if not os.path.isfile(explicit) or not os.access(explicit, os.X_OK):
+            raise ShimError("DSH_HEADLESS_CLI is not executable: %s" % explicit)
+        if _same_as_self(explicit):
+            raise ShimError("DSH_HEADLESS_CLI points at this shim itself: %s" % explicit)
+        return explicit
+
+    candidates = []
+    if os.name == "nt":
+        candidates += [
+            r"I:\dsh\resources\runtime\cli\bin\dsh.cmd",
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "dsh", "dsh.cmd"),
+        ]
+    candidates += [
+        os.path.expanduser("~/.npm-global/bin/dsh"),
+        "/usr/local/bin/dsh",
+        "/opt/homebrew/bin/dsh",
+        "/usr/bin/dsh",
+    ]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK) and not _same_as_self(candidate):
+            return candidate
+
+    found = shutil.which("dsh")
+    if found and not _same_as_self(found):
+        return found
+    return None
+
+
+def _same_as_self(path):
+    try:
+        return os.path.realpath(path) == os.path.realpath(__file__)
+    except Exception:
+        return False
+
+
+def fallback(options, reason):
+    """插件不可用时回退真实 CLI（契约 C4）。
+
+    stdin 形态下任务已经被本程序读走，所以必须把 options.task 作为**位置参数**
+    补回去 —— 否则真实 CLI 收到一个已读空的 stdin，只报
+    `a task is required`，整条降级路径静默失效（这是 .sh 1.0.1 修过的同一个坑）。
+    只补 task：插件专属选项真 CLI 不认，转过去只会把「插件不可用」变成
+    「未知参数」，掩盖真正的原因。工作目录用 cwd 表达。
+    """
+    binary = real_dsh()
+    if binary is None:
+        raise ShimError("plugin unavailable (%s) and real dsh not found" % reason)
+    errf("plugin unavailable (%s); falling back to dsh headless CLI" % reason)
+
+    argv = [binary, "--profile", "headless"]
+    if options.task.strip():
+        work_dir = options.work_dir or os.getcwd()
+        argv.append(options.task)
+        try:
+            os.chdir(work_dir)
+        except OSError:
+            pass
+    return argv
+
+
 def run(argv):
     harden_streams()
     try:
@@ -820,8 +943,22 @@ def run(argv):
         base = resolve_base_url(options.base_url)
         session_id = submit(base, options)
     except ShimError as exc:
-        errf("%s" % exc)
-        return EXIT_FAIL
+        # 插件不可达 / 提交被拒 → 回退真实 CLI，而不是直接失败（契约 C4）。
+        #
+        # 但「被拒」要分开处理：插件**在**，只是不接受这次提交（参数错、版本不匹配），
+        # 那不是「插件不可用」，回退会掩盖真实错误并把同一个问题带进真 CLI。
+        # 只有传输层失败（连不上/超时）才算不可用。
+        reason = str(exc)
+        if reason.startswith("submit rejected") or reason.startswith("parse submit response"):
+            errf("%s" % exc)
+            return EXIT_FAIL
+        try:
+            exec_argv = fallback(options, reason)
+        except ShimError as inner:
+            errf("%s" % inner)
+            return EXIT_FAIL
+        os.execv(exec_argv[0], exec_argv)
+        return EXIT_FAIL  # execv 只在失败时返回
 
     if not options.quiet:
         errf("sessionId=%s (visible in the dsh Web UI)" % session_id)
