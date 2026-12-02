@@ -3,6 +3,40 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.6.3
+
+**平台探测拆出 `platform/` 三文件，`index.js` 1462 → 1254 行。**
+
+systemd 与 Desktop shell 是两条完全不同的判定路径，混在一个文件里意味着每次
+Windows 修复都得先绕过 systemd 代码。
+
+| 文件 | 职责 |
+|---|---|
+| `platform/systemd.js` | `serviceUnit` —— 哪个 unit 会把我拉回来 |
+| `platform/windows.js` | `desktopShellExe` / `spawnDesktopRestart` / `restartSpawnOptions` |
+| `platform/index.js` | `restartSupervision` —— 合并两条路径；外部仍从 `index.js` 导入 |
+
+拆分过程中修掉一个原有真 bug：`restartSupervision` 只把 `options.platform` 字符串
+传给 `serviceUnit`，把 `options.cgroup` / `options.env` 全丢了，导致它的 `@param`
+文档在撒谎、测试也无法在不碰真 `/proc` 的前提下验证 systemd 判定。
+
+等价性验证（HEAD 版 vs 拆分版，45 个用例矩阵，实跑 node）：
+
+| 函数 | 用例数 | 结果 |
+|---|---|---|
+| `serviceUnit` | 15 | 15 一致 |
+| `desktopShellExe` | 12 | 12 一致 |
+| `restartSpawnOptions` | 9 | 9 一致 |
+| `spawnDesktopRestart` | 3 | 3 一致 |
+| `restartSupervision` | 5 | 4 一致 + 1 修好的 bug |
+| `WINDOWS_RESTART_SCRIPT` | 1 | 逐字节相同（1367 chars） |
+
+唯一的 DIFF 是注入 cgroup 时 HEAD 返回 `mode=none`（丢了注入），拆分版正确返回
+`mode=systemd` / `unit=dsh-web.service`。单测 16/16 PASS。
+
+本机 `/proc/self/cgroup` 是 `hermes-gateway.service`、不含 dsh unit，所以线上
+`restartMode` 仍是 `none`，本轮不改变本机运行时行为。
+
 ## v0.6.2
 
 **按契约实测三个 shim，找出并修掉 4 个缺陷；探针从 44 项扩到 67 项。**
