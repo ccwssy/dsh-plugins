@@ -579,7 +579,7 @@ zstdcat ~/.dsh/sessions/<workspace>/<sessionId>/session.v4.jsonl*.zstd |
 ```bash
 # 健康检查（不需要 token：这是存活探针，只回 listen 地址与版本，不含会话数据）
 curl -s http://127.0.0.1:19912/a2a/health
-# {"ok":true,"plugin":"dsh-web-submit","listen":{"host":"0.0.0.0","port":19912},"prefix":"/a2a","version":"0.5.2"}
+# {"ok":true,"plugin":"dsh-web-submit","listen":{"host":"0.0.0.0","port":19912},"prefix":"/a2a","version":"0.6.0"}
 
 # 消息（要带 token）
 curl -s -X POST http://127.0.0.1:19912/a2a \
@@ -628,6 +628,42 @@ curl -s -X POST http://127.0.0.1:19912/a2a \
 
 工具从 `ctx.get("tools")` 取注册表,因此**没有**改动本插件的 `inject`;宿主
 没有工具注册表时只告警,`/x` 与 A2A 面不受影响。
+
+## 按请求指定 Agent 预设(`agentPreset`)
+
+A2A 派来的每一条任务都可以指定跑在哪个 agent preset 上,因此同一个对端既能
+收到「青羽」身份的活,也能收到普通身份的活,不必为此改配置文件或重启。
+
+三个来源,由具体到宽泛:
+
+| 位置 | 用途 |
+|---|---|
+| `params.agentPreset` | JSON-RPC 字段,调用方首选 |
+| `message.metadata.agentPreset` | A2A 原生位置,标准 A2A 客户端只认这个 |
+| 配置 `a2aAgentPreset` | 部署级默认;留空 = 交给 harness 自己的 registry 默认 |
+
+```jsonc
+// message/send
+{ "jsonrpc": "2.0", "id": "1", "method": "message/send",
+  "params": {
+    "contextId": "ctx-xxx",
+    "agentPreset": "qingyu",          // ← 按请求选预设
+    "message": { "role": "user", "parts": [{ "kind": "text", "text": "改一下这个 bug" }] }
+  } }
+```
+
+显式传 `""` 表示「这一条用 harness 默认」,可以抵掉部署级 `a2aAgentPreset`。
+
+任务状态的 `status.agentPreset` 报的是**实际生效**的预设,不是请求值。当两者
+不一致时(`status.requestedAgentPreset` 出现),原因只有一个:**复用了已有会话**。
+harness 不允许给已经开过 turn 的会话重新 compose,所以复用会话永远沿用它的
+原预设——想让新预设生效,换一个 `contextId` 开新会话。
+
+预设 id 只接受 `[A-Za-z0-9._-]`,非法值在创建会话之前就返回 `-32602`。
+
+> 这条通路只对**处在 Web 宿主里的会话**有效。headless 一次性 CLI(`dsh --profile
+> headless`)的 `run()` 不 compose 预设,也没有传预设的命令行参数;那条路径上
+> 预设由 profile 的 `agent-preset-registry` 默认值决定。
 
 ## 变更历史
 

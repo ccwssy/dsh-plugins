@@ -95,6 +95,16 @@ export const Config = z.object({
   a2aEnabled: z.boolean().default(true),
   /** Permission preset for A2A sessions; empty means "use defaultPermission". */
   a2aDefaultPermission: z.string().default(""),
+  /**
+   * Default agent preset for A2A-submitted sessions.
+   *
+   * Empty = the harness applies its own registry default, which is the
+   * behaviour this surface had before the field existed. A value names a preset
+   * some plugin registered; individual messages can override it
+   * (`params.agentPreset` or `message.metadata.agentPreset`) and an explicit
+   * `""` there means "harness default for this one message".
+   */
+  a2aAgentPreset: z.string().default(""),
   /** Upper bound for one synchronous A2A wait, aligned with the bridge timeout. */
   a2aMaxWaitMs: z.number().default(1_700_000),
   /**
@@ -1392,6 +1402,10 @@ export async function apply(ctx, config) {
     maxBodyBytes: config.maxBodyBytes,
     maxWaitMs: config.a2aMaxWaitMs,
     defaultPermission: config.a2aDefaultPermission || config.defaultPermission,
+    // Deployment-wide agent preset for A2A sessions. Empty leaves
+    // `session.create` without the field, which is how the harness applies its
+    // own registry default.
+    agentPreset: config.a2aAgentPreset,
     cwd: () => process.cwd(),
     port: () => ctx.webServer.port,
     protocol: ctx.webServer.protocol ?? "http:",
