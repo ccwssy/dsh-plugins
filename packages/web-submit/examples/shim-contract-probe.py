@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import typing
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SH = os.path.join(HERE, "headless-shim.sh")
@@ -602,9 +603,136 @@ def go_binary(tmp: str) -> list[str] | None:
     return [out]
 
 
+def live_mode(impls: list["Impl"], base: str, prompt: str, envelope: int) -> int:
+    """打真实插件（不套 mock），验 mock 探针永远验不到的那一层。
+
+    为什么必须有这个模式：mock 探针的事件形状是**手写推测**的。形状一旦与真实
+    `/x/headless/status` 有偏差，三个实现全按同一个错误假设解析，探针照样全绿。
+    2026-12-02 的 platform 拆分事故就是同类盲区：单测/矩阵全绿，真进程一跑就
+    ReferenceError。所以这一层必须打真端点。
+
+    验的是三件事：
+      L1 真实端点的 health 真能 200（不是「TCP 通了」）
+      L2 真实 status 的事件形状与 mock 假设一致（抓 mock 失真）
+      L3 三个实现在真实链路下的 (退出码, stdout) 完全一致
+    """
+    import urllib.error
+    import urllib.request
+
+    print(f"[live] 真实插件 {base}，信封窗口 {envelope}s\n")
+
+    def http_json(path: str, timeout: float = 10.0):
+        with urllib.request.urlopen(base + path, timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode("utf-8") or "{}")
+
+    # ---- L1 health
+    try:
+        code, body = http_json("/x/headless/health")
+        ok = code == 200 and body.get("ok") is True
+        check("L1", "live", f"health HTTP 200 且 ok=true（实测 {code}）", ok, json.dumps(body, ensure_ascii=False)[:200])
+        plugin_port = body.get("port")
+    except Exception as exc:  # noqa: BLE001 - 任何异常都要变成一条 FAIL 而不是崩掉
+        check("L1", "live", "health 可访问", False, f"{type(exc).__name__}: {exc}")
+        plugin_port = None
+
+    # ---- L2 真实事件形状 vs mock 假设
+    # 先让一个实现跑出真实会话，再抽 status 的事件形状。
+    # status 必须带 sessionId（不带就是 400 missing sessionId），而 sessionId 只能
+    # 从 submit 的响应里拿，所以这里要自己 POST 一次拿 id，不能指望 active 列表。
+    shapes: dict[str, typing.Any] = {}
+    if impls:
+        first = impls[0]
+        first.run(prompt, base=base, wait_done=None, timeout=180)
+        try:
+            # 提交一次拿 sessionId
+            req = urllib.request.Request(
+                base + "/x/headless",
+                data=json.dumps({"task": prompt, "cwd": os.getcwd()}).encode("utf-8"),
+                headers={"content-type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as r:
+                sub = json.loads(r.read().decode("utf-8") or "{}")
+            sid = sub.get("sessionId") or ""
+            shapes["sessionId"] = sid[:24]
+
+            # 给它一点时间产生事件
+            import time as _t
+
+            _t.sleep(3)
+            code, st = http_json("/x/headless/status?sessionId=" + urllib.parse.quote(sid, safe=""))
+            events = st.get("events") or []
+            shapes["http"] = code
+            shapes["count"] = len(events)
+            shapes["types"] = [e.get("type") for e in events][:12]
+            # mock 假设：assistant 文本在 data.message.content[].text
+            am = next((e for e in events if e.get("type") == "assistant/message"), None)
+            shapes["assistant_path_ok"] = bool(
+                am
+                and isinstance(am.get("data", {}).get("message", {}).get("content"), list)
+                and any(c.get("type") == "text" and c.get("text") for c in am["data"]["message"]["content"])
+            )
+            # mock 假设：结束原因在 turn/end 的 data.reason.kind
+            te = next((e for e in events if e.get("type") == "turn/end"), None)
+            shapes["turn_end_path_ok"] = bool(te and "kind" in (te.get("data", {}).get("reason") or {}))
+        except Exception as exc:  # noqa: BLE001
+            shapes["error"] = f"{type(exc).__name__}: {exc}"
+
+        check(
+            "L2",
+            "live",
+            "真实 status 的 assistant 文本路径 = mock 假设（data.message.content[].text）",
+            shapes.get("assistant_path_ok") is True,
+            json.dumps(shapes, ensure_ascii=False)[:300],
+        )
+        check(
+            "L2",
+            "live",
+            "真实 status 的结束原因路径 = mock 假设（turn/end.data.reason.kind）",
+            shapes.get("turn_end_path_ok") is True,
+            json.dumps(shapes, ensure_ascii=False)[:300],
+        )
+
+    # ---- L3 三实现在真实链路下 (rc, stdout) 一致
+    outcomes: dict[str, tuple[int, str]] = {}
+    for impl in impls:
+        rc, out, err = impl.run(prompt, base=base, wait_done=envelope, timeout=envelope + 180)
+        outcomes[impl.name] = (rc, out.strip())
+        print(f"  [{impl.name}] rc={rc} stdout={out.strip()!r}")
+    if len(outcomes) > 1:
+        vals = set(outcomes.values())
+        check(
+            "L3",
+            "live",
+            "三个实现真实链路 (退出码, stdout) 完全一致",
+            len(vals) == 1,
+            json.dumps({k: list(v) for k, v in outcomes.items()}, ensure_ascii=False),
+        )
+
+    # 汇总
+    print()
+    failed = sum(1 for *_x, ok, _d in results if not ok)
+    total = len(results)
+    for clause, impl_name, ok, label in results:
+        if not ok:
+            print(f"FAIL {clause} [{impl_name}] {label}")
+    print(f"{total - failed}/{total} PASS" + ("" if failed == 0 else f", {failed} FAILED"))
+    return 0 if failed == 0 else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", choices=["sh", "py", "go"], default=None)
+    ap.add_argument(
+        "--live",
+        nargs="?",
+        const="http://127.0.0.1:3080",
+        default=None,
+        metavar="BASE_URL",
+        help="打真实插件而不是 mock（默认 http://127.0.0.1:3080）；需要 dsh-web 在跑、模型可用",
+    )
+    ap.add_argument("--live-prompt", default="只回两个字：pong", help="--live 用的任务文本")
+    ap.add_argument("--envelope", type=int, default=25, help="--live 的信封等待秒数")
     args = ap.parse_args()
 
     tmp = tempfile.mkdtemp(prefix="shim-contract-probe-")
@@ -635,6 +763,10 @@ def main() -> int:
     if not impls:
         print("no implementation could be exercised")
         return 2
+
+    # --live：跳过 mock，直接打真实插件
+    if args.live:
+        return live_mode(impls, args.live.rstrip("/"), args.live_prompt, args.envelope)
 
     for impl in impls:
         verify(impl, fake_dsh, record)
