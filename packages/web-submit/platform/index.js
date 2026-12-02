@@ -38,3 +38,15 @@ export function restartSupervision(options = {}) {
 
 export { desktopShellExe, restartSpawnOptions, spawnDesktopRestart } from "./windows.js";
 export { serviceUnit } from "./systemd.js";
+export {
+  REGISTRY_DIRNAME,
+  HEARTBEAT_MS,
+  STALE_AFTER_MS,
+  registryDir,
+  instanceRecord,
+  entryFileName,
+  publishInstance,
+  withdrawInstance,
+  readInstances,
+  pickInstance,
+} from "./registry.js";

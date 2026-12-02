@@ -32,7 +32,7 @@
  * Loopback requests only (127.0.0.1 / localhost).
  */
 import z from "@deepseek-ai/schemastery";
-import { mountA2A } from "./a2a.js";
+import { mountA2A, pluginVersion } from "./a2a.js";
 import { startA2AServer } from "./a2a-server.js";
 import { registerA2ATool } from "./a2a-tool.js";
 import { randomUUID } from "node:crypto";
@@ -113,6 +113,13 @@ export const Config = z.object({
   a2aListenPort: z.number().default(19912),
   /** 独立监听的 Bearer token；空则读 DSH_A2A_TOKEN。都为空则不启动监听（fail closed）。 */
   a2aToken: z.string().default(""),
+  /**
+   * 是否把本实例（端口/dsh 版本/托管方式）登记到 `$DSH_HOME/web-submit-instances/`。
+   *
+   * 默认开。宿主端口可能由 OS 分配且每次重启都变，外部调用方无从得知 ——
+   * 除非插件自己公布。关掉它只影响「按登记表发现」，扫端口仍可用。
+   */
+  publishInstance: z.boolean().default(true),
   /**
    * a2a_call 工具的对端表：{ name: { url, token?, tokenFile? } }。
    * 改这里即可增删对端，不再依赖任何 shell 脚本里的硬编码 token。
@@ -242,6 +249,13 @@ import {
   spawnDesktopRestart,
   serviceUnit,
   desktopShellExe,
+  registryDir,
+  instanceRecord,
+  publishInstance,
+  withdrawInstance,
+  readInstances,
+  pickInstance,
+  HEARTBEAT_MS,
 } from "./platform/index.js";
 
 export {
@@ -250,6 +264,12 @@ export {
   spawnDesktopRestart,
   serviceUnit,
   desktopShellExe,
+  registryDir,
+  instanceRecord,
+  publishInstance,
+  withdrawInstance,
+  readInstances,
+  pickInstance,
 };
 
 /** Exported so the A2A surface applies the exact same loopback rule (R8). */
@@ -323,6 +343,7 @@ export async function apply(ctx, config) {
   const EVENTS = prefix + "/headless/events";
   const HEALTH = prefix + "/headless/health";
   const ACTIVE = prefix + "/headless/active";
+  const INSTANCES = prefix + "/headless/instances";
   const HISTORY = prefix + "/headless/history";
   const ADOPT = prefix + "/headless/adopt";
   const RESTART = prefix + "/headless/restart";
@@ -832,6 +853,38 @@ export async function apply(ctx, config) {
           return;
         }
 
+        // GET /x/headless/instances : every web-submit instance on this machine.
+        //
+        // This is the read side of the registry that apply() publishes into. It
+        // answers "which dsh web processes are alive and on what ports" without
+        // the caller having to scan anything — the port may be OS-assigned and
+        // changes on every restart, so a caller cannot know it in advance.
+        //
+        // `this` marks the entry that answered this very request, so a caller
+        // can tell "found myself" from "found another instance". Stale entries
+        // are returned too (with live:false) rather than filtered out: a caller
+        // debugging "why does discovery return nothing" needs to see the dead
+        // ones, not just the empty list.
+        if (req.method === "GET" && path === INSTANCES) {
+          try {
+            const instances = readInstances().map((item) => ({
+              ...item,
+              this: item.pid === process.pid && item.port === ctx.webServer.port,
+            }));
+            sendJson(res, 200, {
+              ok: true,
+              registry: registryDir() ?? null,
+              heartbeatMs: HEARTBEAT_MS,
+              count: instances.length,
+              live: instances.filter((item) => item.live === true).length,
+              instances,
+            });
+          } catch (error) {
+            sendJson(res, 500, { ok: false, error: String((error && error.message) || error) });
+          }
+          return;
+        }
+
         // GET /x/headless/active : top-level sessions whose turn is still running.
         if (req.method === "GET" && path === ACTIVE) {
           try {
@@ -1262,6 +1315,46 @@ export async function apply(ctx, config) {
   } catch (error) {
     console.warn(
       "dsh-web-submit: a2a_call tool registration failed: " + String((error && error.message) || error),
+    );
+  }
+
+  // ---- 实例登记：把「我在哪个端口」告诉外部进程 ----
+  //
+  // 宿主端口可能由 OS 分配且每次重启都变（实测 2026-12-02：桌面版 54903 →
+  // 下次启动换成别的）。外部调用方无从得知，只能扫端口猜 —— 猜不中就报
+  // 「插件坏了」，而插件其实一直好好的。所以由插件自己公布，外部读文件即可。
+  //
+  // 心跳而不是只写一次：进程被 kill 时没有清理机会，条目会留在盘上；读取方
+  // 靠 updatedAt 判活，心跳间隔决定了「多久之后确认它死了」。定时器用
+  // unref() 挂着，绝不能让一个发现机制把宿主进程钉住不退出。
+  if (config.publishInstance !== false) {
+    const record = instanceRecord({
+      version: pluginVersion(),
+      port: ctx.webServer.port,
+      protocol: ctx.webServer.protocol ?? "http:",
+      dshVersion: dshVersion ?? null,
+      shell: restartSupervision().mode,
+      cwd: process.cwd(),
+    });
+    const written = publishInstance(record);
+    if (!written) {
+      // 只告警：写不进去不影响 /x 与 A2A 本身，只是外部发现退化为扫端口。
+      console.warn(
+        "dsh-web-submit: could not publish the instance registry under " +
+          String(registryDir() ?? "(no DSH_HOME)") +
+          "; external callers will have to scan ports",
+      );
+    }
+    const heartbeat = setInterval(() => {
+      publishInstance(instanceRecord({ ...record, updatedAt: undefined }));
+    }, HEARTBEAT_MS);
+    if (typeof heartbeat.unref === "function") heartbeat.unref();
+    ctx.effect(
+      () => () => {
+        clearInterval(heartbeat);
+        withdrawInstance(record);
+      },
+      "dsh-web-submit instance registry",
     );
   }
 }
