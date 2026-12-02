@@ -69,7 +69,12 @@ set -uo pipefail
 # 1.0.1：修回退丢 stdin —— `-`/管道形态下任务已被本脚本 cat 走，回退时
 #        必须把它作为位置参数补回，否则真 CLI 收到空 stdin 只报
 #        "a task is required"（2026-12-02 实测，Go 桥 headless 回落全程踩到）。
-SHIM_VERSION="1.1.0"
+# 1.2.0：--wait-done 两处（契约 C1 / C6）——
+#        a) 不再贪婪取值：下一 token 是纯数字才当秒数，否则原样留给任务；
+#        b) 信封窗口独立于 --timeout：超时即退 2 并报 DONE-ENVELOPE-MISSING，
+#           此前 --wait-done 1 会一直挂到 --timeout 默认 3600 秒。
+#        另修 status 每轮重放 turn/end 导致最终答案被重复打印（C7）。
+SHIM_VERSION="1.2.0"
 
 BASE="${DSH_WEB_SUBMIT_URL:-http://127.0.0.1:3080}"
 
@@ -151,7 +156,15 @@ while [ "$#" -gt 0 ]; do
     --model)          [ "$#" -ge 2 ] || fail "$1 needs a value"; model="$2"; shift 2 ;;
     --effort|--reasoning-effort) [ "$#" -ge 2 ] || fail "$1 needs a value"; effort="$2"; shift 2 ;;
     --timeout)        [ "$#" -ge 2 ] || fail "$1 needs a value"; timeout="$2"; shift 2 ;;
-    --wait-done)      wait_done=1; [ "$#" -ge 2 ] && { wd_sec="$2"; shift 2; } || shift ;;
+    --wait-done)      wait_done=1
+                      # 可选值，但不贪婪：下一 token 是纯十进制整数才当秒数消费。
+                      # `--wait-done "帮我改代码"` 里的下一 token 是任务，吞掉它就
+                      # 变成 empty task（契约 C1，2026-12-02 实测踩到）。
+                      if [ "$#" -ge 2 ] && printf '%s' "$2" | grep -qE '^[0-9]+$'; then
+                        wd_sec="$2"; shift 2
+                      else
+                        shift
+                      fi ;;
     -)                words+=("$(cat)"); shift ;;
     -*)               pass_through ;;
     *)                words+=("$1"); shift ;;
@@ -255,7 +268,14 @@ def _is_json(p):
 
 base = os.environ["BASE"].rstrip("/")
 sid = os.environ["SID"]
-deadline = time.time() + float(os.environ.get("TIMEOUT") or 3600)
+_started = time.time()
+deadline = _started + float(os.environ.get("TIMEOUT") or 3600)
+# 信封窗口独立于 TIMEOUT（契约 C6）：--wait-done 1 的意思就是等 1 秒信封，
+# 不是「先跑满 3600 秒再放弃」。此前只在 `time.time() > deadline` 时才退 2，
+# 于是 --wait-done 实际退化成了 --timeout。
+_waiting_envelope = os.environ.get("WAIT_DONE") == "1"
+envelope_deadline = _started + float(os.environ.get("WD_SEC") or 120) if _waiting_envelope else None
+_turn_done = False
 last_text = ""
 import glob as _glob, json as _json
 _done_dir = os.environ.get("DONE_DIR") or os.path.expanduser("~/.dsh/completions")
@@ -273,10 +293,14 @@ def _check_done():
 if os.environ.get("WAIT_DONE") == "1":
     pass  # 主循环每轮先查信封 (下方 _check_done), status 仅用于取 last_text
 while time.time() < deadline:
-    if os.environ.get("WAIT_DONE") == "1":
+    if _waiting_envelope:
         _h = _check_done()
         if _h:
             sys.exit(0)
+        # 信封窗口到点即退 2，不再拿 TIMEOUT 的 3600 秒继续耗（契约 C6）
+        if envelope_deadline is not None and time.time() > envelope_deadline:
+            print("dsh: headless shim: DONE-ENVELOPE-MISSING (超时未见本会话 done.json)", file=sys.stderr)
+            sys.exit(2)
     try:
         with urllib.request.urlopen(
             base + "/x/headless/status?sessionId=" + sid, timeout=15
@@ -299,17 +323,18 @@ while time.time() < deadline:
                 last_text = text
         elif kind == "turn/end":
             reason = ((e.get("data") or {}).get("reason") or {}).get("kind")
-    if reason is not None:
+    if reason is not None and not _turn_done:
+        # 只认第一次见到的 turn/end：status 每轮都重放同一批事件，
+        # 每轮都 print 会把最终答案重复很多遍，破坏 C7「stdout 只有最终文本」。
+        _turn_done = True
         if last_text:
             print(last_text)
         if reason != "completed":
             sys.exit(1)
-        if os.environ.get("WAIT_DONE") != "1":
+        if not _waiting_envelope:
             sys.exit(0)
-    if os.environ.get("WAIT_DONE") == "1":
-        if time.time() > deadline:
-            print("dsh: headless shim: DONE-ENVELOPE-MISSING (超时未见本会话 done.json)", file=sys.stderr)
-            sys.exit(2)
+        # 带 --wait-done：turn/end 只是这一轮结束，继续等信封。
+        # 信封窗口由主循环顶部的 envelope_deadline 统一判定（契约 C6）。
     time.sleep(2)
 print("dsh: headless shim: timeout waiting for turn/end", file=sys.stderr)
 sys.exit(1)

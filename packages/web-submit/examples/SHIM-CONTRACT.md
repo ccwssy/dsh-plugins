@@ -56,6 +56,12 @@ Windows 上没有 bash+python3，所以 B 提供零依赖二进制（`.go`）与
 - 形态 A 额外接受 dsh 自己的选项（`-C`/`--cwd`/`--effort`/`--reasoning-effort`），
   并**透传**它无法等价支持的形态（见 C5）。
 
+**形态 A 的 `--wait-done` 是可选值选项**（`--wait-done` 或 `--wait-done 600`）。
+「可选值」不等于「贪婪取值」：`--wait-done "帮我改代码"` 里的下一 token 是任务，
+不是秒数。判据是**下一 token 是否为纯十进制整数**——是才消费它当秒数，否则
+`--wait-done` 自身按默认 120 秒开启且不消费下一 token。这条不写清就会静默吞掉
+任务的第一个词，表现为 `empty task`（2026-12-02 实测）。
+
 ### C2 任务来源的优先级
 
 1. `-prompt-file`（非空时）
@@ -132,6 +138,12 @@ Windows 上没有 bash+python3，所以 B 提供零依赖二进制（`.go`）与
 | `1` | 失败 / 被中止 / 超时未等到 `turn/end` / 提交被拒 / 参数错误 |
 | `2` | 带 `-wait-done` 时超时未见本会话 `done.json` |
 
+**信封等待的上限是 `-wait-done` 的值，不是 `-timeout`。** `-timeout` 管的是
+「等 `turn/end`」；一旦 `turn/end` 已到、或信封等待窗口已过，就不能再拿
+`-timeout` 的 3600 秒继续耗。三个实现都必须有独立于 `-timeout` 的信封截止时间：
+超时即退出 `2` 并报 `DONE-ENVELOPE-MISSING`（2026-12-02 实测 `.sh` 缺这条，
+`--wait-done 1` 会一直挂到 `--timeout` 默认 3600 秒才返回）。
+
 ### C7 输出契约
 
 | 流 | 内容 |
@@ -139,10 +151,29 @@ Windows 上没有 bash+python3，所以 B 提供零依赖二进制（`.go`）与
 | stdout | 最终 assistant 文本（只有这个） |
 | stderr | `sessionId=…` 提示（`-quiet` 时省略）、回退告警、诊断 |
 
+**「只有这个」有两层意思，三个实现都要满足：**
+
+1. **不重复。** `status` 每轮都重放同一批事件，所以「见到 `turn/end` 就打印」
+   会变成每轮一份。必须以「第一次见到本会话 `turn/end` 且 `reason=completed`」
+   为唯一的输出时机。
+2. **与信封是否命中无关。** 带 `-wait-done` 时即使信封最终没落（退出 `2`），
+   agent 已经说出口的文本仍要打到 stdout —— 退出码才是「交付是否完成」的判据，
+   stdout 只负责「它说了什么」。（2026-12-02 实测：`.py` / `.go` 在信封超时
+   路径上把已拿到的文本丢了，`.sh` 有；同一输入三个实现的 stdout 必须一致。）
+
 ### C8 版本
 
 三个实现的版本号独立于 dsh 本体，但**同一批改动必须同步三个实现的版本号**。
-当前：`.sh` `1.0.1`（`SHIM_VERSION`）、`.py` `0.1.0`、`.go` `0.1.0`。
+`.sh` 的版本在头部 `SHIM_VERSION` 常量，`.py` 在 `VERSION` 常量，`.go` 在 `version` 常量。
+本文件的版本号表是**唯一权威**，改实现前先在这里改，实现需与表一致。
+
+| 实现 | 常量位置 | 当前版本 |
+|---|---|---|
+| `headless-shim.sh` | `SHIM_VERSION` | `1.2.0` |
+| `headless-shim.py` | `VERSION` | `0.3.0` |
+| `headless-shim.go` | `version` | `0.3.0` |
+
+版本号只写数字，不加 `v` 前缀（`VERSIONING.md`）。
 
 ## 已知的平台不对称（不是缺陷，不要「修」成一样）
 

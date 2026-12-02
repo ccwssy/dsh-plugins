@@ -296,7 +296,7 @@ New-Item -ItemType Directory -Force $dst | Out-Null
 Copy-Item .\dsh-shim-windows-amd64.exe "$dst\dsh-shim.exe"
 
 # 2) 确认能按名字调到(新开终端;或先临时 $env:Path = "$dst;$env:Path")
-dsh-shim.exe -version          # 应打印 0.1.0
+dsh-shim.exe -version          # 应打印 0.3.0
 
 # 3) 不在 PATH 就把它加到用户 PATH 最前(不需要管理员权限)
 $userPath = [Environment]::GetEnvironmentVariable('Path','User')
