@@ -66,7 +66,10 @@ set -uo pipefail
 
 # SHIM_VERSION 是本脚本自身的版本，与 dsh 本体版本无关。
 # 升到 1.0.0 是为了可追溯：此前无版本号，无法判断装的是哪一版。
-SHIM_VERSION="1.0.0"
+# 1.0.1：修回退丢 stdin —— `-`/管道形态下任务已被本脚本 cat 走，回退时
+#        必须把它作为位置参数补回，否则真 CLI 收到空 stdin 只报
+#        "a task is required"（2026-12-02 实测，Go 桥 headless 回落全程踩到）。
+SHIM_VERSION="1.0.1"
 
 BASE="${DSH_WEB_SUBMIT_URL:-http://127.0.0.1:3080}"
 
@@ -183,9 +186,25 @@ plugin_state() {
   esac
 }
 
+# 回退真实 CLI。
+#
+# `-`（管道/stdin）形态下任务已经被本脚本 `cat` 走了 —— 原样 `exec "$REAL_DSH"
+# "${orig[@]}"` 会让真 CLI 收到一个**已读空**的 stdin，它于是只报
+# `dsh: a task is required`（2026-12-02 实测；Go 桥 headless 回落全程踩到，
+# 表现为「宿主停了以后桥也派不出活」）。所以把已读到的 task 作为**位置参数**
+# 补回去。真 CLI 支持多行位置参数（实测通过）。
+#
+# 只补 task，不转发本脚本的任务级选项（-C/--preset/--permission/--provider/
+# --model/--effort/--timeout/--wait-done）：那些是插件契约，真 CLI 不认，
+# 转过去只会换一个「未知参数」的错。工作目录用 cd 表达。
 fallback() {
   [ -n "$REAL_DSH" ] || fail "plugin unavailable ($1) and real dsh not found"
   echo "dsh: headless shim: plugin unavailable ($1); falling back to dsh headless CLI" >&2
+  if [ -n "${task//[[:space:]]/}" ]; then
+    [ -d "$cwd" ] && cd "$cwd" 2>/dev/null
+    exec "$REAL_DSH" --profile headless "$task"
+  fi
+  # 读不到任务（提交前就失败、stdin 仍可读的极少数情形）→ 原样透传
   exec "$REAL_DSH" "${orig[@]}"
 }
 

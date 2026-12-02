@@ -208,7 +208,7 @@ type -a dsh
 | `dsh headless --json` / `--session-id` / `-h` / `--help` | 原样回退真实 CLI(插件无等价语义) |
 | 未知选项(如 `--foo`) | 原样回退真实 CLI(不猜调用方意图) |
 | 非 headless 子命令(`dsh web`、`dsh plugin …`) | 原样回退真实 CLI |
-| 插件不可用(health 非 200 / 提交失败) | stderr 告警后回退真实 CLI(独立进程) |
+| 插件不可用(health 非 200 / 提交失败) | stderr 告警后回退真实 CLI(独立进程);**已读到的任务会作为位置参数补回** |
 
 shim 额外识别的任务级选项(只在本脚本消费,不会传给真实 dsh):
 
@@ -579,7 +579,7 @@ zstdcat ~/.dsh/sessions/<workspace>/<sessionId>/session.v4.jsonl*.zstd |
 ```bash
 # 健康检查（不需要 token：这是存活探针，只回 listen 地址与版本，不含会话数据）
 curl -s http://127.0.0.1:19912/a2a/health
-# {"ok":true,"plugin":"dsh-web-submit","listen":{"host":"0.0.0.0","port":19912},"prefix":"/a2a","version":"0.5.1"}
+# {"ok":true,"plugin":"dsh-web-submit","listen":{"host":"0.0.0.0","port":19912},"prefix":"/a2a","version":"0.5.2"}
 
 # 消息（要带 token）
 curl -s -X POST http://127.0.0.1:19912/a2a \

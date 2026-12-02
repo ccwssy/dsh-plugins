@@ -3,6 +3,21 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.5.2
+
+- **修 shim 回退丢 stdin（`examples/headless-shim.sh` 1.0.1）。** 走 `-` 或
+  管道形态时，任务已被 shim 自己 `cat` 读走；插件不可用回退到真实 CLI 时它
+  仍原样传 `-`，真 CLI 看到一个**已读空**的 stdin，只报
+  `dsh: a task is required`。后果是「宿主进程停掉后，`dsh headless -` 这条
+  降级路径完全不工作」——Go 桥的 headless 回落全程踩在这一条上。
+
+  修法：回退时把已读到的 task 作为**位置参数**补回（真 CLI 支持多行位置参数，
+  实测通过），工作目录用 `cd` 表达；插件专属选项（`-C`/`--preset`/
+  `--permission`/`--provider`/`--model`/`--effort`/`--timeout`/`--wait-done`）
+  不转发——那些是插件契约，真 CLI 不认。
+
+- **README 补一行说明**：回退路径会补回任务，而不是把空 stdin 交给 CLI。
+
 ## v0.5.1
 
 - **`GET /a2a/health` 改为免鉴权。** 它是存活探针，只回 `{ok, plugin,
