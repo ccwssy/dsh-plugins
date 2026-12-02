@@ -393,6 +393,29 @@ export function taskSnapshot(task) {
     },
     artifacts: [{ artifactId: task.id + "-artifact", parts }],
   };
+  // Which session actually runs this task — the one field a caller needs to
+  // follow the conversation in the Web UI or to continue it next turn.
+  //
+  // Without it the whole UI-visibility story collapses in a way that looks
+  // like a transport problem rather than a reporting gap: the bridge logged
+  // `sess=-` for every finished task (measured 2026-12-02 on 240), so a second
+  // turn could not be attached to the first and nothing knew which session to
+  // open in the UI. Reported at the top level next to `contextId` because a
+  // session id is this deployment's vocabulary, not an A2A protocol field.
+  if (typeof task.sessionId === "string" && task.sessionId !== "") {
+    snapshot.sessionId = task.sessionId;
+  }
+  // The directory the turn actually ran in. Sticky-cwd means a follow-up
+  // request may omit `cwd`; echoing the resolved value lets the caller see
+  // (and the UI display) where the session lives instead of guessing.
+  if (typeof task.cwd === "string" && task.cwd !== "") {
+    snapshot.cwd = task.cwd;
+  }
+  // Turn number of the answer, so a caller can tell "this turn" from "the
+  // previous turn's tail" when several requests share one session.
+  if (typeof task.turn === "number" && Number.isFinite(task.turn)) {
+    snapshot.turn = task.turn;
+  }
   // A failed task must say WHY. `state: TASK_STATE_FAILED` alone is
   // indistinguishable between "the turn was cancelled", "the poll timed out"
   // and "history could not be read at all" — the last one is a transport bug
