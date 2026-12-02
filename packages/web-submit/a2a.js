@@ -403,6 +403,23 @@ export function taskSnapshot(task) {
   if (typeof task.error === "string" && task.error !== "") {
     snapshot.status.error = task.error;
   }
+  // Which agent preset this task actually ran under.
+  //
+  // Reported at the top level of the status (outside the A2A-typed fields) for
+  // two reasons: a preset id is this deployment's vocabulary, not the
+  // protocol's, and the interesting case is precisely when it differs from what
+  // the caller asked for — a reused session keeps its original preset, because
+  // the harness cannot re-compose a session that already started a turn.
+  if (typeof task.agentPreset === "string" && task.agentPreset !== "") {
+    snapshot.status.agentPreset = task.agentPreset;
+  }
+  if (
+    typeof task.requestedAgentPreset === "string" &&
+    task.requestedAgentPreset !== "" &&
+    task.requestedAgentPreset !== task.agentPreset
+  ) {
+    snapshot.status.requestedAgentPreset = task.requestedAgentPreset;
+  }
   return snapshot;
 }
 
@@ -484,6 +501,15 @@ export function mountA2A(options = {}) {
   const maxBodyBytes = Number(deps.maxBodyBytes ?? 1_048_576) || 1_048_576;
   const maxWaitMs = Number(deps.maxWaitMs ?? 1_700_000) || 1_700_000;
   const defaultPermission = String(deps.defaultPermission ?? "");
+  /**
+   * Deployment-wide agent preset for A2A sessions (config `a2aAgentPreset`).
+   *
+   * Empty keeps the surface's historical behaviour: `session.create` gets no
+   * preset field, and the harness applies its own registry default. A value
+   * makes every new A2A session run that preset unless the caller overrides it
+   * per message.
+   */
+  const defaultAgentPreset = String(deps.agentPreset ?? "").trim();
   const fallbackCwd = typeof deps.cwd === "function" ? deps.cwd : () => process.cwd();
   const warn = (message) => {
     try {
@@ -568,23 +594,48 @@ export function mountA2A(options = {}) {
     const cwd = stickyCwd(entry, request.cwd, fallbackCwd());
     if (entry !== void 0 && typeof entry.sessionId === "string" && entry.sessionId !== "") {
       if (await sessionExists(entry.sessionId)) {
-        return { sessionId: entry.sessionId, cwd, reused: true, fallback: null };
+        // A reused session keeps the preset it was created under: the harness
+        // refuses to re-compose a session whose first turn already started, so
+        // forwarding a different preset here would be a silent no-op at best.
+        // The response reports which preset actually ran, so the caller can see
+        // that its request was not applied instead of assuming it was.
+        return {
+          sessionId: entry.sessionId,
+          cwd,
+          reused: true,
+          fallback: null,
+          agentPreset: typeof entry.agentPreset === "string" ? entry.agentPreset : "",
+        };
       }
-      const fresh = await createSession(cwd, request.permission);
-      contexts.set(request.contextId, { sessionId: fresh, cwd });
-      return { sessionId: fresh, cwd, reused: false, fallback: "session-not-found" };
+      const fresh = await createSession(cwd, request.permission, request.agentPreset);
+      contexts.set(request.contextId, { sessionId: fresh.sessionId, cwd, agentPreset: fresh.agentPreset });
+      return {
+        sessionId: fresh.sessionId,
+        cwd,
+        reused: false,
+        fallback: "session-not-found",
+        agentPreset: fresh.agentPreset,
+      };
     }
-    const fresh = await createSession(cwd, request.permission);
-    contexts.set(request.contextId, { sessionId: fresh, cwd });
-    return { sessionId: fresh, cwd, reused: false, fallback: null };
+    const fresh = await createSession(cwd, request.permission, request.agentPreset);
+    contexts.set(request.contextId, { sessionId: fresh.sessionId, cwd, agentPreset: fresh.agentPreset });
+    return {
+      sessionId: fresh.sessionId,
+      cwd,
+      reused: false,
+      fallback: null,
+      agentPreset: fresh.agentPreset,
+    };
   }
 
-  async function createSession(cwd, permission) {
+  async function createSession(cwd, permission, agentPreset) {
     const workspaceId = await deps.ensureWorkspace(cwd);
-    const created = await deps.rpc(
-      "session.create",
-      workspaceId === void 0 ? { cwd } : { workspaceId },
-    );
+    const request = workspaceId === void 0 ? { cwd } : { workspaceId };
+    // Only a non-empty preset is forwarded: an absent field is what makes the
+    // harness apply its own registry default, and sending "" instead would be
+    // rejected as an unknown preset name.
+    if (typeof agentPreset === "string" && agentPreset !== "") request.agentPreset = agentPreset;
+    const created = await deps.rpc("session.create", request);
     const sessionId = created.sessionId;
     if (workspaceId !== void 0) await deps.attachSession(sessionId, workspaceId);
     if (permission !== "") {
@@ -592,7 +643,12 @@ export function mountA2A(options = {}) {
         warn("cannot apply permission preset '" + permission + "' to " + sessionId);
       }
     }
-    return sessionId;
+    // Report what the harness actually applied, not what was asked: a typo'd
+    // preset is otherwise indistinguishable from a working one at the caller.
+    return {
+      sessionId,
+      agentPreset: typeof created.agentPreset === "string" ? created.agentPreset : agentPreset,
+    };
   }
 
   /** Baseline turn: the highest turn that exists BEFORE this prompt is sent. */
@@ -671,6 +727,59 @@ export function mountA2A(options = {}) {
   }
 
   /**
+   * Preset id grammar.
+   *
+   * A preset id names a directory the declaring plugin registered, so it is a
+   * plain slug: lowercase letters, digits, dot, dash, underscore. Anything else
+   * is a client mistake and is rejected here rather than forwarded to
+   * `session.create`, where an unknown id fails with a message that says nothing
+   * about which field the caller got wrong.
+   */
+  const PRESET_FIELD = /^[A-Za-z0-9._-]{1,64}$/;
+
+  /**
+   * Resolve which agent preset a submission asks for.
+   *
+   * Three sources, most specific first:
+   *
+   * 1. `params.agentPreset` — a plain JSON-RPC field, the natural place for a
+   *    caller that already speaks this surface.
+   * 2. `message.metadata.agentPreset` — the A2A-native place: a message may carry
+   *    metadata, and A2A clients drive that field without knowing this server's
+   *    own params.
+   * 3. `deps.agentPreset` — the deployment-wide default (config
+   *    `a2aAgentPreset`). Empty means "let the harness pick", which is exactly
+   *    what the surface did before this field existed.
+   *
+   * `""` is a deliberate value at every level: it clears the deployment default
+   * for one submission so that caller gets the harness's own default preset.
+   * @param params JSON-RPC params of the submission.
+   * @param metadata the message's metadata object (already validated as an object).
+   * @param fallback the deployment-wide preset, possibly empty.
+   * @returns the preset id to create with, or "" for the harness default.
+   * @throws {A2AError} when a requested value is not a valid preset id.
+   */
+  function resolveAgentPreset(params, metadata, fallback) {
+    const candidates = [params.agentPreset, metadata.agentPreset];
+    for (const candidate of candidates) {
+      if (candidate === undefined || candidate === null) continue;
+      if (typeof candidate !== "string") {
+        throw new A2AError(ERROR_INVALID_PARAMS, "agentPreset must be a string");
+      }
+      const value = candidate.trim();
+      if (value === "") return "";
+      if (!PRESET_FIELD.test(value)) {
+        throw new A2AError(
+          ERROR_INVALID_PARAMS,
+          "agentPreset '" + value + "' is not a valid preset id",
+        );
+      }
+      return value;
+    }
+    return typeof fallback === "string" ? fallback.trim() : "";
+  }
+
+  /**
    * Submit one A2A message and wait for the turn that answers it.
    * Shared by message/send, message/stream and tasks/resubscribe.
    */
@@ -688,6 +797,9 @@ export function mountA2A(options = {}) {
     const metadata = message.metadata && typeof message.metadata === "object" ? message.metadata : {};
     const requestedCwd = String(params.cwd ?? metadata.cwd ?? "").trim();
     const permission = String(deps.permission ?? defaultPermission);
+    // Resolved before the task record exists so a malformed value fails the
+    // request instead of leaving a task in WORKING that never runs.
+    const agentPreset = resolveAgentPreset(params, metadata, defaultAgentPreset);
 
     const task = remember({
       id: makeTaskId(),
@@ -697,11 +809,16 @@ export function mountA2A(options = {}) {
       text: "",
       createdAt: now(),
       updatedAt: now(),
+      // The preset this submission asked for, kept on the task so tasks/get can
+      // answer "which one did I get" without re-reading the session log.
+      requestedAgentPreset: agentPreset,
+      agentPreset: "",
     });
 
-    const resolved = await resolveSession({ contextId, cwd: requestedCwd, permission });
+    const resolved = await resolveSession({ contextId, cwd: requestedCwd, permission, agentPreset });
     task.sessionId = resolved.sessionId;
     task.cwd = resolved.cwd;
+    task.agentPreset = resolved.agentPreset;
 
     return withSessionLock(resolved.sessionId, async () => {
       const mark = await baselineTurn(resolved.sessionId);

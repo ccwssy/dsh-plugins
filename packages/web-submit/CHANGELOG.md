@@ -3,6 +3,28 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.6.0
+
+**A2A 面支持按请求指定 agent preset，可在青羽与其他预设之间自由切换。**
+
+此前 A2A 只能创建「harness 默认 preset」的会话：`session.create` 拿不到
+`agentPreset`，所以对端派来的活永远跑在 registry 默认那一个预设上。青羽要
+在 Windows 那台上生效，只能靠每台机器手写一个 `preset-mount.mjs` 桥接——那正
+是要避免的「改已安装的部分」。
+
+新增三处：
+
+- `a2aAgentPreset`（config）—— 部署级默认预设。空 = 沿用旧行为（不带字段，
+  交给 harness 自己的 registry 默认）。
+- `params.agentPreset` / `message.metadata.agentPreset` —— 按请求覆盖，前者优先。
+  显式传 `""` 表示「这一条用 harness 默认」，可清掉部署默认。
+- 任务状态新增 `status.agentPreset`（实际生效的）与 `status.requestedAgentPreset`
+  （仅在与实际不同时出现）。复用会话沿用原预设——harness 不允许给已经开过
+  turn 的会话重新 compose，如实报告比假装成功有用。
+
+非法 preset id 在创建会话之前就返回 `-32602`，不会留下一个永远跑不起来的
+WORKING 任务。探针 `a2a-preset-probe.mjs` 11 项全通过（部署默认开/关两种配置）。
+
 ## v0.5.2
 
 - **修 shim 回退丢 stdin（`examples/headless-shim.sh` 1.0.1）。** 走 `-` 或
