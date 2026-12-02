@@ -230,14 +230,27 @@ export function detectDshVersion() {
 
 // 平台相关的探测与重启辅助已搬到 ./platform/*：systemd 与 Desktop shell 是两条
 // 完全不同的判定路径，混在一个文件里会让每次 Windows 修复都得先绕过 systemd 代码。
-// 这里保留同名再导出，外部（a2a.js / 测试 / client）的导入路径不变。
-export {
+//
+// 必须「先 import 再 export」两步走：`export { x } from "./m.js"` 只是**转发导出**，
+// 它不会在本模块作用域里创建 `x` 这个绑定，于是本文件里调用 `x()` 会抛
+// `ReferenceError: x is not defined`（2026-12-02 实测：health / restart 两个端点
+// 当场 400，因为它们是唯一调用 restartSupervision 的地方；单测直连 platform/
+// 反而全绿，抓不到这个错）。外部导入路径不变，仍从本文件取这些名字。
+import {
   restartSupervision,
   restartSpawnOptions,
   spawnDesktopRestart,
   serviceUnit,
   desktopShellExe,
 } from "./platform/index.js";
+
+export {
+  restartSupervision,
+  restartSpawnOptions,
+  spawnDesktopRestart,
+  serviceUnit,
+  desktopShellExe,
+};
 
 /** Exported so the A2A surface applies the exact same loopback rule (R8). */
 export function isLoopbackHost(host) {

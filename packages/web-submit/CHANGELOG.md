@@ -3,6 +3,45 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.6.4
+
+**修 0.6.3 引入的致命 bug：`/x` 面 health 与 restart 两个端点全部 400。**
+
+`export { x } from "./m.js"` 是**转发导出**，只把 x 挂到本模块的导出表上，
+**不创建本模块作用域的绑定**。0.6.3 把平台函数搬进 `platform/` 后用转发导出
+重新暴露，外部 import 正常，但 `index.js` 内部调用 `restartSupervision()`
+抛 `ReferenceError: restartSupervision is not defined`。
+
+为什么 0.6.3 没被发现：
+
+| 检查 | 为什么漏掉 |
+|---|---|
+| 单元测试 16/16 | 直连 `platform/index.js` 测函数，绕过了 `index.js` 的作用域 |
+| `node --check` | 只查语法，不查标识符是否可解析 |
+| 等价性矩阵 | 同样从 `platform/` 直接 import，没走 `index.js` |
+
+后果：`/x/headless/health`（探活）和 `/x/headless/restart`（重启）双双 400，
+shim 的 C3 判定退化为「插件不可用」，所有派工回退到真 CLI。
+`status` / `events` 不调用这些函数，因此照常工作 —— 故障表现具有欺骗性。
+
+修复：
+
+- `index.js` 改为 **先 `import` 再 `export`**：import 创建本地绑定供内部调用，
+  export 保持对外导入路径不变。
+- 新增 `smoke-import.mjs` 门禁：静态分析 `index.js`，找出「只做转发导出、
+  本模块无绑定、却被内部调用」的符号。两个假绿陷阱都写在文件头：
+  ① 用 `import * as m` 从外部调用验不出来（外部视角能看到转发导出）；
+  ② 正则直接扫原文会匹配到**注释里**的示例文本，必须先剥注释与字符串。
+
+实测：
+
+| 项 | 结果 |
+|---|---|
+| 门禁 vs 修复版 | PASS |
+| 门禁 vs 变异版（改回转发导出） | FAIL ×3（restartSupervision / restartSpawnOptions / spawnDesktopRestart） |
+| health 端点 | HTTP 200，`restartMode: systemd` |
+| shim 真链路 | 输出「链路正常」退出 0 |
+
 ## v0.6.3
 
 **平台探测拆出 `platform/` 三文件，`index.js` 1462 → 1254 行。**
