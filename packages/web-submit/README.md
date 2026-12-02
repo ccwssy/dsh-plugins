@@ -577,11 +577,11 @@ zstdcat ~/.dsh/sessions/<workspace>/<sessionId>/session.v4.jsonl*.zstd |
 ### 独立监听
 
 ```bash
-# 健康检查（要带 token）
-curl -s -H 'Authorization: Bearer <token>' http://127.0.0.1:19912/a2a/health
-# {"ok":true,"plugin":"dsh-web-submit","listen":{"host":"0.0.0.0","port":19912},"prefix":"/a2a","version":"0.5.0"}
+# 健康检查（不需要 token：这是存活探针，只回 listen 地址与版本，不含会话数据）
+curl -s http://127.0.0.1:19912/a2a/health
+# {"ok":true,"plugin":"dsh-web-submit","listen":{"host":"0.0.0.0","port":19912},"prefix":"/a2a","version":"0.5.1"}
 
-# 消息
+# 消息（要带 token）
 curl -s -X POST http://127.0.0.1:19912/a2a \
   -H 'Authorization: Bearer <token>' \
   -H 'content-type: application/json' \
@@ -591,11 +591,16 @@ curl -s -X POST http://127.0.0.1:19912/a2a \
 要点:
 
 - **只暴露 A2A 前缀。** 同端口访问 `/`、`/x/headless/health` 一律 `404` ——
-  Web UI 不随 A2A 一起暴露到局域网。
-- **鉴权是 Bearer token,不是 Host 头。** 无 token / 错 token 一律 `401
-  {"ok":false,"error":"unauthorized"}`。因为 token 已承担访问控制,该监听
-  内部把 `a2a.js` 的 `isLoopbackHost` 换成恒真(源文件未改动),否则跨机请求
-  会在 `a2a.js` 里被判 `403`。
+  Web UI 不随 A2A 一起暴露到局域网。这条与是否带 token 无关：前缀外的路径
+  根本不在路由表里。
+- **鉴权是 Bearer token,不是 Host 头。** `/a2a` 这个 JSON-RPC 端点无 token /
+  错 token 一律 `401 {"ok":false,"error":"unauthorized"}`。因为 token 已承担
+  访问控制,该监听内部把 `a2a.js` 的 `isLoopbackHost` 换成恒真(源文件未改动),
+  否则跨机请求会在 `a2a.js` 里被判 `403`。
+- **`/a2a/health` 不需要 token。** 它是存活探针：监控要先能问「监听还活着吗」，
+  而答案只有 `{ok, plugin, listen, prefix, version}`——没有 sessionId、没有
+  任务数、没有消息正文。端口本身可不可达早已由 TCP 握手公开,给探针加锁挡不住
+  任何东西,只会让唯一一个文档化的健康检查不可用。
 - **没有 token 就不启动。** 端口对 LAN 可达,接受任意请求比不监听更糟,所以
   插件在这种情况下 fail closed,只打印一条 warn。
 - **失败不影响 `/x`。** 端口被占用、token 缺失等只产生一条 `console.warn`,

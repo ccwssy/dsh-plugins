@@ -24,7 +24,7 @@
  * for this listener: `a2a.js` would otherwise 403 every cross-machine request
  * on `req.headers.host`. `a2a.js` itself is never modified.
  *
- * @author 小鱼2
+ * @author 维护者
  */
 import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
@@ -189,8 +189,47 @@ export function startA2AServer(options = {}) {
     },
   };
 
+  /**
+   * Which paths exist on this port at all.
+   *
+   * `/a2a/health` is answered before authentication, on purpose. It is a
+   * liveness probe — a monitor has to be able to ask "is the listener up?"
+   * without first being handed a secret, and the answer carries only
+   * `{ok, plugin, listen, prefix, version}`: no session ids, no task counts, no
+   * message text. Reachability of the port is already public (the TCP handshake
+   * answers that), so gating the probe protects nothing while making the one
+   * documented health check unusable.
+   *
+   * Everything else — `/`, `/x/...`, the Web UI — is not routed at all and
+   * answers 404 regardless of credentials, so the surface stays dark.
+   *
+   * Only the A2A prefix itself (the JSON-RPC endpoint) requires the Bearer
+   * token, and that check happens right before the routes below.
+   */
   const server = createServer((req, res) => {
-    // --- authentication first: an unauthenticated caller learns nothing ---
+    let path;
+    try {
+      path = new URL(req.url ?? "/", "http://localhost").pathname;
+    } catch {
+      sendJson(res, 404, { ok: false, error: "not found" });
+      return;
+    }
+
+    // --- liveness: answered unauthenticated, carries no session data ------
+    if (matches(healthRoute, path)) {
+      healthRoute.handler(req, res);
+      return;
+    }
+
+    // --- anything outside the A2A prefix is not here, credentials or not --
+    const insidePrefix = path === prefix || path.startsWith(prefix + "/");
+    if (!insidePrefix) {
+      // Everything else — `/`, `/x/...`, the Web UI — is simply not here.
+      sendJson(res, 404, { ok: false, error: "not found" });
+      return;
+    }
+
+    // --- the JSON-RPC endpoint itself is token-gated ----------------------
     let authorized = false;
     try {
       authorized = constantTimeEqual(bearerToken(req.headers), resolveToken(config));
@@ -202,19 +241,6 @@ export function startA2AServer(options = {}) {
       return;
     }
 
-    let path;
-    try {
-      path = new URL(req.url ?? "/", "http://localhost").pathname;
-    } catch {
-      sendJson(res, 404, { ok: false, error: "not found" });
-      return;
-    }
-
-    // --- only the A2A prefix exists on this port -------------------------
-    if (matches(healthRoute, path)) {
-      healthRoute.handler(req, res);
-      return;
-    }
     for (const route of routes) {
       if (!matches(route, path)) continue;
       Promise.resolve()
