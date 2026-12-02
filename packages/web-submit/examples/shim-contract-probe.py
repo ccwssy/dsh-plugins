@@ -8,7 +8,8 @@
     python3 shim-contract-probe.py                  # 验全部三个实现
     python3 shim-contract-probe.py --only sh        # 只验某一个
 
-覆盖 C2（任务来源）、C3（可用性判定）、C4（回退参数）、C6（退出码）、C7（输出流）。
+覆盖 C1（参数集）、C2（任务来源）、C3（可用性判定）、C4（回退参数）、C5（透传，
+仅形态 A）、C6（退出码）、C7（输出流）、C8（版本）。
 
 @author 小鱼
 """
@@ -206,9 +207,14 @@ class Impl:
         extra: list[str] | None = None,
         env: dict[str, str] | None = None,
         timeout: int = 60,
+        raw_argv: list[str] | None = None,
     ) -> tuple[int, str, str]:
         argv = list(self.argv0)
-        if self.style == "dsh":
+        if raw_argv is not None:
+            # 完全自己给参数：形态 A 要能构造「不是 headless 调用」这种
+            # 情况，而默认路径总会补 --profile headless。
+            argv += raw_argv
+        elif self.style == "dsh":
             # 形态 A 冒充 dsh：要带 --profile headless
             argv += ["--profile", "headless"]
             if base:
@@ -293,6 +299,62 @@ def verify(impl: Impl, fake_dsh: str, record: str) -> None:
             json.dumps(plugin.submitted[:1], ensure_ascii=False),
         )
 
+        # ---- C1：模型三元组与权限预设全进提交体（形态 B）
+        if impl.style == "tool":
+            plugin.submitted.clear()
+            impl.run("hello", base=base, extra=[
+                "-provider", "p1", "-model", "m1",
+                "-effort", "high", "-permission", "read-only",
+            ])
+            body = plugin.submitted[0] if plugin.submitted else {}
+            want = {
+                "provider": "p1", "model": "m1",
+                "reasoningEffort": "high", "permission": "read-only",
+            }
+            check(
+                "C1",
+                n,
+                "provider/model/reasoningEffort/permission 全进提交体",
+                all(body.get(k) == v for k, v in want.items()),
+                json.dumps(body, ensure_ascii=False),
+            )
+
+            # ---- C1：-effort 缺 provider/model 必须拒绝，且不提交
+            plugin.submitted.clear()
+            rc, _o, err = impl.run("hello", base=base, extra=["-effort", "high"])
+            check(
+                "C1",
+                n,
+                "-effort 缺 provider/model → 退出 1 且不提交",
+                rc == 1 and not plugin.submitted,
+                f"rc={rc} submitted={len(plugin.submitted)} err={err[-120:]!r}",
+            )
+
+            # ---- C1：-cwd 不存在必须拒绝
+            rc, _o, err = impl.run("hello", base=base, extra=["-cwd", "/nonexistent/shim-probe"])
+            check(
+                "C1",
+                n,
+                "-cwd 不存在 → 退出 1",
+                rc == 1,
+                f"rc={rc} err={err[-120:]!r}",
+            )
+
+            # ---- C2：-prompt-file 读文件，且优先于 -task
+            prompt_path = os.path.join(os.path.dirname(record), "prompt.txt")
+            with open(prompt_path, "w", encoding="utf-8") as fh:
+                fh.write("from-prompt-file")
+            plugin.submitted.clear()
+            impl.run(None, base=base, extra=["-prompt-file", prompt_path, "-task", "from-flag"])
+            body = plugin.submitted[0] if plugin.submitted else {}
+            check(
+                "C2",
+                n,
+                "-prompt-file 优先于 -task",
+                body.get("task") == "from-prompt-file",
+                json.dumps(body, ensure_ascii=False),
+            )
+
         # ---- C1：-quiet 抑制 sessionId 提示
         plugin.submitted.clear()
         rc, out, err = impl.run("hello", base=base, extra=["-quiet"] if impl.style == "tool" else [])
@@ -314,6 +376,57 @@ def verify(impl: Impl, fake_dsh: str, record: str) -> None:
         )
     finally:
         old.stop()
+
+    # ---- C3：插件在但拒收这次提交 → 不回退，直接失败
+    # 「不可用」和「不接受这次提交」必须分开：回退会把参数错误掩盖成
+    # 真 CLI 的「未知参数」，把一个可诊断的问题变成不可诊断的。
+    reject = FakePlugin("reject").start()
+    try:
+        if os.path.exists(record):
+            os.unlink(record)
+        rc, _out, err = impl.run(
+            "hello",
+            base=f"http://127.0.0.1:{reject.port}",
+            env=env_common,
+        )
+        rec = read_record(record)
+        check(
+            "C3",
+            n,
+            "插件在但拒收 → 退出 1 且不回退真实 CLI",
+            rc == 1 and rec is None,
+            f"rc={rc} rec={rec!r} err={err[-200:]!r}",
+        )
+    finally:
+        reject.stop()
+
+    # ---- C5：形态 A 必须把这些形态原样交给真实 CLI（不是插件）
+    if impl.style == "dsh":
+        for flag in ("--json", "--session-id=abc", "-h", "--version", "--unknown-opt"):
+            if os.path.exists(record):
+                os.unlink(record)
+            impl.run(None, base=base, extra=[flag], env=env_common)
+            rec = read_record(record)
+            check(
+                "C5",
+                n,
+                f"{flag} 透传真实 CLI",
+                rec is not None and any(flag.split("=")[0] in a for a in rec.get("argv") or []),
+                f"rec={rec!r}",
+            )
+
+        # 非 headless 子命令：整条命令原样透传
+        if os.path.exists(record):
+            os.unlink(record)
+        impl.run(raw_argv=["web", "--port", "1"], env=env_common)
+        rec = read_record(record)
+        check(
+            "C5",
+            n,
+            "非 headless 子命令原样透传",
+            rec is not None and (rec.get("argv") or [])[:1] == ["web"],
+            f"rec={rec!r}",
+        )
 
     # ---- C2 + C4：stdin 形态下插件不可用 → 回退并把任务作为位置参数补回
     if os.path.exists(record):
@@ -397,6 +510,55 @@ def verify(impl: Impl, fake_dsh: str, record: str) -> None:
     # ---- C6：空任务 → 退出码 1
     rc, out, err = impl.run(None, base="http://127.0.0.1:1", stdin="")
     check("C6", n, "空任务 → 退出码 1", rc == 1, f"rc={rc} err={err[-120:]!r}")
+
+    # ---- C6：信封超时必须退 2，且上限是 -wait-done 的值，不是 -timeout
+    # 这里的关键是「不许挂」：一个把 -wait-done 1 当成等 3600 秒的实现会
+    # 被 run() 的 timeout 打断成 124，从而暴露出来。
+    #
+    # 必须另起一个插件：上面那个已经在 finally 里 stop 了，用它的地址会走成
+    # 「插件不可用 → 回退」，验的是 C4 而不是 C6。
+    envelope_plugin = FakePlugin("ok").start()
+    try:
+        timeout_probe = tempfile.mkdtemp(prefix="shim-envelope-")
+        rc, _out, err = impl.run(
+            "hello",
+            base=f"http://127.0.0.1:{envelope_plugin.port}",
+            wait_done=1,
+            env={**env_common, "DONE_DIR": timeout_probe},
+            timeout=30,
+        )
+        check(
+            "C6",
+            n,
+            "信封超时 → 退出 2（不挂到 -timeout）",
+            rc == 2,
+            f"rc={rc} err={err[-200:]!r}",
+        )
+    finally:
+        envelope_plugin.stop()
+
+    # ---- C7：带 -wait-done 时 stdout 也只能有一份最终文本
+    # status 每轮都重放同一批事件；一个每轮都打印的实现会把答案重复 N 遍。
+    c7_plugin = FakePlugin("ok").start()
+    try:
+        c7_dir = tempfile.mkdtemp(prefix="shim-c7-")
+        _rc, out, _err = impl.run(
+            "hello",
+            base=f"http://127.0.0.1:{c7_plugin.port}",
+            wait_done=2,
+            env={**env_common, "DONE_DIR": c7_dir},
+            timeout=40,
+        )
+        lines = [x for x in out.splitlines() if x.strip()]
+        check(
+            "C7",
+            n,
+            "带 -wait-done 时最终文本只输出一份",
+            lines == ["pong"],
+            repr(out),
+        )
+    finally:
+        c7_plugin.stop()
 
     # ---- C8：版本可查
     if impl.style == "tool":

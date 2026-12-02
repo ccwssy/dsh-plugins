@@ -74,7 +74,7 @@ import urllib.parse
 import urllib.request
 
 # 版本号单一定义点(与 Go 版同号)
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 # 退出码，与 .sh / .go 版对齐
 EXIT_OK = 0  # turn/end completed，或(带 -wait-done 时)见到本会话信封
@@ -765,6 +765,7 @@ def wait_for_completion(base, session_id, options):
     last_text = ""
     turn_ended = False
     turn_reason = ""
+    emitted = False  # 最终文本是否已打到 stdout（C7：只打一次后边界外就是信封）
 
     while time.monotonic() < deadline:
         # 信封优先：完工事实是 done.json 落盘，不是 turn/end
@@ -817,11 +818,19 @@ def wait_for_completion(base, session_id, options):
                     sys.stdout.write(last_text + "\n")
                     sys.stdout.flush()
                 return EXIT_OK
-            # 带 -wait-done：turn/end 只是这一轮结束，继续等信封
+            # 带 -wait-done：turn/end 只是这一轮结束，继续等信封。
+            # 但 agent 说出口的文本此刻就该打出去 —— 信封命中与否是退出码的事，
+            # 不是 stdout 的事（契约 C7）；否则信封超时时整段答案被吞掉。
+            # emitted 保证只打一次：status 每轮都重放同一批事件。
+            if not emitted:
+                emitted = True
+                if last_text:
+                    sys.stdout.write(last_text + "\n")
+                    sys.stdout.flush()
 
         time.sleep(POLL_INTERVAL_SECONDS)
 
-    if last_text:
+    if last_text and not emitted:
         sys.stdout.write(last_text + "\n")
         sys.stdout.flush()
     if options.wait_done > 0 and turn_ended:

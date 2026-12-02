@@ -63,7 +63,7 @@ import (
 	"time"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 // 退出码，与 .sh 版对齐
 const (
@@ -591,6 +591,7 @@ func wait(base, sid string, o *options) int {
 	var lastText string
 	turnEnded := false
 	turnReason := ""
+	emitted := false // 最终文本是否已打到 stdout（C7：只打一次）
 
 	for time.Now().Before(deadline) {
 
@@ -654,7 +655,16 @@ func wait(base, sid string, o *options) int {
 				}
 				return exitOK
 			}
-			// 带 -wait-done：turn/end 只是这一轮结束，继续等信封
+			// 带 -wait-done：turn/end 只是这一轮结束，继续等信封。
+			// 但 agent 说出口的文本此刻就该打出去 —— 信封命中与否是退出码的事，
+			// 不是 stdout 的事（契约 C7）；否则信封超时时整段答案被吞掉。
+			// emitted 保证只打一次：status 每轮都重放同一批事件。
+			if !emitted {
+				emitted = true
+				if lastText != "" {
+					fmt.Println(lastText)
+				}
+			}
 		}
 
 		time.Sleep(pollInterval)
