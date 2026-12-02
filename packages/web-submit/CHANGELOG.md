@@ -3,6 +3,20 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.5.1
+
+- **`GET /a2a/health` 改为免鉴权。** 它是存活探针，只回 `{ok, plugin,
+  listen, prefix, version}`——不含 sessionId、任务数、消息正文，因此不经
+  token 即可应答，监控不必先拿到密钥。`/a2a` 这个 JSON-RPC 端点仍然要
+  token；前缀外的路径（`/`、`/x/...`）与鉴权无关地一律 `404`，因为它们
+  根本不在路由表里。
+
+- **鉴权检查挪到路径判定之后。** 原顺序是「先验 token、再判路径」，导致
+  未带 token 的探针连 `/a2a/health` 都拿不到；现在先判路径（前缀外直接
+  404、health 直接应答），再对 JSON-RPC 端点验 token。
+
+- **源码注释里的执行体代号改为「维护者」。** 公开仓不出现 agent 昵称。
+
 ## v0.5.0
 
 让 web-submit 成为**唯一的 A2A 实现**：跨机监听 + agent 侧工具，替掉
