@@ -65,5 +65,11 @@ test:
 	go vet $(UNIX_SRC)
 	@echo "vet OK"
 
+# 打包清单防回归：files 漏一项，插件装到别的机器就 import 失败，
+# 而所有单测照样全绿（它们直连源码，不走打包产物）。
+# v0.6.5 就是因为 files 缺 platform/ 出的这类事故。
+packcheck:
+	node packcheck.mjs
+
 clean:
 	rm -rf $(DIST)

@@ -3,6 +3,35 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.6.5
+
+**修 0.6.3/0.6.4 的打包漏项：`files` 清单缺 `platform/`，装到别的机器就导入失败。**
+
+`index.js:245` 硬依赖 `./platform/index.js`，但 `package.json` 的 `files`
+清单里只列了 index/a2a/client/locale/examples 等，**没有 `platform`**。
+后果按安装方式分裂：
+
+| 安装方式 | 结果 |
+|---|---|
+| 源码目录直接用 / 手工复制 | 正常（`platform/` 一直在磁盘上） |
+| `npm pack` / `dsh plugin` / pnpm 按 files 打包 | **包里没有 platform/，import 当场失败** |
+
+复现命令（修复前 18 个文件、零个 platform 条目）：
+
+```bash
+npm pack --dry-run --json | jq -r '.[0].files[].path' | grep platform
+# 修复前：无输出
+# 修复后：platform/index.js  platform/platform.test.mjs  platform/systemd.js  platform/windows.js
+```
+
+`plugin_manager` 侧表现为「dsh-web-submit 导入失败，缺
+`node_modules/dsh-web-submit/platform/index.js`」。
+
+**为什么单测没拦住**：`platform.test.mjs` 直连 `platform/index.js` 测函数，
+根本不走打包产物；`node --check` 只查语法不查模块解析。16/16 全绿与
+"包能不能装"是两个正交问题。守这类缺陷只能靠 `npm pack --dry-run`
+断言清单，不能靠单测。
+
 ## v0.6.4
 
 **修 0.6.3 引入的致命 bug：`/x` 面 health 与 restart 两个端点全部 400。**
