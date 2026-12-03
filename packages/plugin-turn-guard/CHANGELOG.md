@@ -3,6 +3,62 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)，版本号形如 `x.y.z`（不带 `v` 前缀）。
 「升级后维护」见 `README.md`。
 
+## [0.2.1] - 2026-12-03
+
+**Windows 桌面版上「装了却从未生效」的根因修复 + 判定精度重做。**
+
+### 1. `dryRun` 默认值改为 `false`（P0）
+
+旧默认 `true` 意味着「只打 `[dry-run]` 日志、不注入」。2026-12-03 在 PC106 桌面版实测到后果：
+
+| 机器 | guard 配置来源 | `dryRun` | 同一段「接下来我将列出…」 |
+|---|---|---|---|
+| Linux 本机 | profile 手写了 `dryRun: false` | `false` | ✅ 注入续跑 |
+| PC106 桌面版 | bundle 自动插入，无覆盖 | `true` | ❌ 完全不注入，直接 `completed` |
+
+叠加 Electron GUI 没有控制台，那行日志无人可见 —— 属于最坏的失败形态。
+
+**为什么不能只改 `cordis.patch.yml`**：Loader 的覆盖语义是「a matching override
+replaces the complete config」（dsh 官方 host-plugin 文档）。profile 的 patch 只要写了
+本插件的 `config:` 块（哪怕只有 enabled/maxResume），就会**整体替换** bundle 的 config，
+`dryRun` 随之丢回默认值。实测 `--dump-config` 里确实看不到 `dryRun`。
+所以默认值必须站在「真实生效」一侧；想观察命中率请显式写 `dryRun: true`。
+
+### 2. `peerDependencies` 精确钉死 → 改为 `engines.dsh` 范围（P0）
+
+旧值 `"@deepseek-ai/dsh": "0.2.2-rc.5"` 是精确版本，而 `peerDependenciesMeta.optional`
+**被 dsh 完全忽略**（`dsh-app-boot` 里 `peerDependenciesMeta` 零命中）。用 dsh 自己的
+`evaluatePluginCompatibility` 实测：0.2.2 / 0.2.3 / 0.3.0 全部不通过 ⇒ bundle 进
+`skippedBundles`、profile 行进 `disabled`，**表现是「什么都没发生」**。
+
+改为 `engines.dsh: ">=0.2.2-rc.5 <0.3.0"`（有 `engines.dsh` 时 peerDeps 被忽略）。
+实测 0.2.2 / 0.2.3 通过，0.2.4 之前的 rc.4 与 0.3.0 仍被拦。README §7 的「只影响 pnpm 告警，
+不影响加载」是错的，已更正。
+
+### 3. 判定精度：消掉实测的 4 处误判 / 3 处漏判
+
+| 场景 | 旧结果 | 新结果 | 判据 |
+|---|---|---|---|
+| `Everything checks out. Let me know if you need more.` | 误注入 | 不注入 | 否定/客套语境排除 |
+| 代码块注释里写 `// 下一步我将重试` | 误注入 | 不注入 | **剥离围栏代码块与行内 code** |
+| `我不会再去修改这个文件了，它已经正确。` | 误注入 | 不注入 | 否定前缀排除 |
+| `服务马上就会重启完成，日志在 run.log。` | 误注入 | 不注入 | 描述他物的施动者排除 |
+| `I finished reading X. Now I need to update it, so I will do that next.` | 漏判 | 注入 | 子动作完成识别 |
+| `已完成前三个文件的重构，第 4 个文件接下来我会处理。` | 漏判 | 注入 | 部分完成 + 剩余标记 |
+| `これから設定を修正します。`（日语） | 漏判 | 默认仍不命中，**可用 `extraPromisePattern` 增补** | 词表三档语义 |
+
+配套改动：
+
+- **只看末段**：先按空行取最后一段，再用 `TAIL_CHARS=600` 兜底。实测按字符数硬切会被
+  「同一短句重复 200 遍」灌满，末句的完成报告被淹没。
+- **词表三档**：`promisePattern`（整体替换）> `extraPromisePattern`（在默认之上增补）> 默认。
+  旧实现只有整体替换，加一个日语词要复述整个中英表，漏词就退化那种语言。
+
+### 4. 其他
+
+- `lib/index.js` 之前没把 `extraPromisePattern`/`extraDonePattern` 传给判定函数（接线遗漏），已补。
+- 测试 17 → 30 项，全绿。
+
 ## [0.2.0] - 2026-11-30
 
 - **判定特征词改为可配置，默认覆盖中英文**（通用性修复）。

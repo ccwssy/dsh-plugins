@@ -57,6 +57,8 @@ export function apply(ctx, config) {
             stateOf(session).last = readAssistantRecord(event, {
                 promisePattern: options.promisePattern,
                 donePattern: options.donePattern,
+                extraPromisePattern: options.extraPromisePattern,
+                extraDonePattern: options.extraDonePattern,
             });
         } else if (event?.type === 'turn/start') {
             const state = stateOf(session);

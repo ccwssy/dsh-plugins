@@ -8,17 +8,35 @@
 /**
  * 默认配置：续跑上限 1，与 dsh 的 maxConsecutiveWakes 同类护栏。
  *
- * `dryRun` 默认 true：只打 `[dry-run]` 日志不注入，供维护者拿真实任务样本
- * 核命中率后再切真注入（施工惯例：观测先于执行）。
+ * `dryRun` 默认 **false**（v0.2.1 起）。
+ *
+ * 旧默认值 true 造成过真实失效：插件装上了、日志看着正常、turn 却照常
+ * completed，也就是「装了等于没装」。2026-12-03 在 PC106 桌面版实测到这一
+ * 后果 —— 那台机的 profile 没有显式覆盖 `dryRun`，于是走默认 true，
+ * 同一段「说了不做」的文本在 Linux 被拦下、在 Windows 直接放行；而 Electron
+ * GUI 没有控制台，连那行 `[dry-run]` 日志都看不到。
+ *
+ * 为什么不能只改 bundle patch：Loader 的覆盖语义是「a matching override
+ * replaces the complete config」（dsh 官方 host-plugin 文档）。profile 的
+ * patch 只要写了本插件的 `config:` 块（哪怕只写 enabled/maxResume），就会
+ * **整体替换** bundle 的 config，`dryRun` 随之丢回默认值。实测 dump 里
+ * 确实看不到 dryRun。所以默认值必须是「真实生效」的那一侧。
+ *
+ * 想先观察命中率：显式写 `dryRun: true`，这是有意的、看得见的选择。
  */
 export const DEFAULT_CONFIG = Object.freeze({
     enabled: true,
     maxResume: 1,
-    dryRun: true,
+    dryRun: false,
     // 判定特征词留空 = 用 guard.js 里覆盖中英文的默认正则。
     // 想换语言/措辞就传正则源码字符串，例：'let me|i will|下一步'
     promisePattern: undefined,
     donePattern: undefined,
+    // 在默认词表之上**增补**，而不是整体替换。
+    // 只用 promisePattern 的话，一个日语用户想加 `これから|次に` 就必须把
+    // 整个中英词表复述一遍，漏一个词就退化掉那种语言。
+    extraPromisePattern: undefined,
+    extraDonePattern: undefined,
 });
 
 /** 续跑上限的硬上界：再高也只是把「说而不做」放大成死循环。 */
@@ -39,6 +57,8 @@ export function resolveConfig(value) {
         dryRun,
         promisePattern: normalizePatternField(raw.promisePattern, 'promisePattern'),
         donePattern: normalizePatternField(raw.donePattern, 'donePattern'),
+        extraPromisePattern: normalizePatternField(raw.extraPromisePattern, 'extraPromisePattern'),
+        extraDonePattern: normalizePatternField(raw.extraDonePattern, 'extraDonePattern'),
     };
 }
 
@@ -88,7 +108,7 @@ export const Config = {
                 && (typeof raw.maxResume !== 'number' || !Number.isInteger(raw.maxResume) || raw.maxResume < 0 || raw.maxResume > MAX_RESUME_CEILING)) {
                 issues.push({ message: `maxResume 必须是 0 到 ${MAX_RESUME_CEILING} 之间的整数` });
             }
-            for (const field of ['promisePattern', 'donePattern']) {
+            for (const field of ['promisePattern', 'donePattern', 'extraPromisePattern', 'extraDonePattern']) {
                 const v = raw[field];
                 if (v === undefined) continue;
                 if (v instanceof RegExp) continue;

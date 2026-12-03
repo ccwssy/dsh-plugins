@@ -1,8 +1,19 @@
 # dsh-guard-turn-complete bundle patch：向 profile 插入本插件。
 # 安装方式见 README.md（dsh plugin --profile headless add <本目录>）。
+#
+# `dryRun` 必须显式写 false。
+# 不写时取 config.js 的默认值 `true`，而 `true` 意味着「只打日志、不注入」——
+# 也就是包已加载、日志看着正常、turn 却照常 completed，功能完全不生效。
+# 2026-12-03 在 PC106 桌面版实测到这一后果：只靠 bundle 自动插入（profile
+# patch 里没写本行）的安装，同一段「说了不做」的文本在 Linux 上被拦下、
+# 在 Windows 上直接放行，且 GUI 没有控制台，连那行日志都看不到。
+#
+# 默认值保持 `true` 仍然有意义：它是 `resolveConfig({})` 的「先观察」姿态，
+# 由调用方显式开启。但真实安装必须显式声明意图，不能靠默认值。
 - insert:
     - id: dsh-guard-turn-complete
       name: 'dsh-guard-turn-complete'
       config:
         enabled: true
         maxResume: 1
+        dryRun: false
