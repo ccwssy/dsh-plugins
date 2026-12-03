@@ -3,6 +3,162 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.6.10
+
+**独立 A2A 监听补上 CSRF 闸 —— 0.6.8 那条修复漏了这半个面。**
+
+0.6.8 的 `rejectForeignRequest` 只落在 `index.js` 的 `/x` 路由上，
+插件自己开的 `0.0.0.0:19912` 监听**一行校验都没有**。主控在本机实测：
+
+| # | 请求 | 期望 | 修复前 |
+|---|---|---|---|
+| 1 | `POST /a2a/` + `application/json` + 合法 Bearer | 200 | 200 ✅ |
+| 2 | `POST /a2a/` + `text/plain` + 合法 Bearer | 415 | **200** ❌ |
+| 3 | `POST /a2a/` + 无 `Content-Type` + 合法 Bearer | 415 | **200** ❌ |
+| 4 | `POST /a2a/` + `Origin: https://evil.example` + 合法 Bearer | 403 | **200** ❌ |
+| 5 | `POST /a2a/` + 无 token | 401 | 401 ✅ |
+新增 `rejectForgedRequest`，接在 `a2a-server.js` 的请求链上。两条独立闸：
+
+- 写请求（POST/PUT/PATCH）必须 `application/json`，否则 **415**；
+- `Origin` 必须回环（字面量 `null` 拒绝），`Sec-Fetch-Site` 非 `same-origin`/`none` 拒绝，否则 **403**。
+
+### 子串判据的一个真缺口（本轮实测后收紧）
+
+初稿照抄了 `/x` 的 `type.includes("application/json")`。实测发现它可被绕过：
+
+| `Content-Type` | 旧判据 | 浏览器怎么判 |
+|---|---|---|
+| `text/plain; charset="application/json"` | 放行 ❌ | **简单请求**，不预检 |
+| `text/plain; name="application/json"` | 放行 ❌ | **简单请求**，不预检 |
+| `application/x-www-form-urlencoded; x="application/json"` | 放行 ❌ | **简单请求**，不预检 |
+
+CORS 按第一个分号之前的 **media type essence** 判「简单请求」，参数值里写什么都不参与判定 —— 
+所以参数值里塞一个 `application/json` 就能让子串判据满意，而攻击页仍然免预检抵达。
+
+改成读 essence：`contentTypeEssence()` 取第一个 `;` 之前、trim + 小写，
+`isJsonContentType()` 要求它**恰好等于** `application/json`。
+`; charset=utf-8` 这类参数照旧放行（参数在第一个分号之后）。
+
+刻意**不**接受 RFC 6839 的 `+json` 后缀（`application/json-patch+json` 等）：
+需求 A-1 的字面是「不是 `application/json` → 415」，仓内所有出站调用
+（`a2a.js:742`、`a2a-tool.js:111`、`ask-peer.sh`、`examples/usage.mjs`）发的都是纯
+`application/json`，多认一种拼法就多一处与 `/x` 漂移的机会。
+
+这条收紧**只落在 A2A 监听**上。`/x` 侧本轮按需求单 §2 不动，因此两边在
+「参数里塞 json」这一族上刻意不同 —— `security.test.mjs` 有一条「已知差异」
+断言把这个差异钉住：将来谁改了 `/x`，那里立刻红。
+
+### 为什么是复制而不是复用 `index.js` 的 `rejectForeignRequest`
+
+`index.js` 已经 `import { startA2AServer } from "./a2a-server.js"`。
+反向 import 会成环，而为一个判据函数引入循环依赖，代价远大于收益。
+所以规则是**复制**的 —— 但复制会漂，因此 `security.test.mjs` 新增一条
+「两份实现同判」的断言：17 组请求逐例比对两边的判决，任一侧单独退化都红。
+
+### 校验为何排在鉴权之后
+
+```
+health（免鉴权）→ 前缀判定（404）→ Bearer（401）→ CSRF（415/403）→ 路由
+```
+
+授权是更强的闸，先回 415/403 等于告诉一个**没凭据**的调用方「哪种头形能过」。
+持 token 的调用方已经掌握密钥，多这一条信息不泄漏任何东西。
+接受/拒绝的净结果不变：每个请求都要过两关。
+
+`/a2a/health` 仍免鉴权、仍只回 `{ok, plugin, listen, prefix, version}`（无会话数据），
+监控探活不受影响 —— 这是刻意的既有设计，不是本次放松的。
+
+### `turn` 字段与插件侧对齐
+
+同批修的还有 Go 桥（`a2a-bridge` 2.5.5）的 `turn` 字段。本包侧的
+`taskSnapshot` 早已是「有值才出现」，这次未改；改动只是为了验证两侧语义一致。
+
+### 测试
+
+| 文件 | 条数 | 说明 |
+|---|---|---|
+| `security.test.mjs` | 28（原 11） | 判据单测 + 两份实现同判 |
+| `a2a-listen.test.mjs` | 18（新文件） | **起真监听、发真请求**，覆盖 A-1~A-6 |
+| `a2a.test.mjs` | 13（未改动） | 仍全绿 |
+| `platform/registry.test.mjs` | 28（未改动） | 仍全绿 |
+
+`a2a-listen.test.mjs` 与 `security.test.mjs` 分工明确：后者测**判据函数**，
+前者测**接线**（那道闸有没有真的插进请求链）。只测前者的话，
+「函数写对但忘了调用」会让两边都全绿 —— 变异测试里这是第一个被抓到的缺口。
+
+端口用 0（OS 分配）而不是 19912：本机 19912 被真实实例占着，
+测试抢它会把线上 A2A 打掉。
+
+### content-type 判据读 **essence**，不是原始头
+
+初版用 `type.includes("application/json")`，与 `/x` 那份保持一致。但这有洞：
+`text/plain; x="application/json"` 的 essence 是 `text/plain` —— 浏览器按
+**简单请求**发它，不预检，而子串判据却满意。现已改为
+`contentTypeEssence(value) === "application/json"`：
+
+| 头 | 判决 | 理由 |
+|---|---|---|
+| `application/json` | 放行 | 正常调用方的唯一形态 |
+| `application/json; charset=utf-8` | 放行 | 参数在第一个 `;` 之后，essence 仍是 JSON |
+| `APPLICATION/JSON` | 放行 | 大小写不敏感（RFC 7231） |
+| `text/plain; x="application/json"` | **415** | essence 是简单类型 → 免预检 |
+| `application/json-patch+json` | **415** | §A-1 字面是「不是 application/json → 415」，多认一种拼法就多一处会漂 |
+
+`/x` 那份 `rejectForeignRequest` 仍是子串判据（本轮非目标，不动），
+因此两侧在这一条上**有意的**不同 —— `security.test.mjs` 里有一条
+「已知差异」断言把这个不同钉成显式事实，而不是让它在漂移里悄悄发生。
+
+## v0.6.9
+
+**实例登记表清理：死条目只增不减。**
+
+主控验收时指出「登记表没有 `live` 字段，判活靠 pid 存活或 `updatedAt` 最新」——
+这条本身是对的（`live`/`pidAlive`/`ageMs` 是 `GET /x/headless/instances` 派生的，文件里没有）。
+顺着查下去发现了真问题：被杀掉的进程没机会删自己的文件，条目会一直堆积。
+PC106 实测 3 个文件里 2 个是死进程残留。
+
+读者侧本就会标 `pidAlive:false`，所以功能上无害；但**同机读者**（人工 `cat`、
+另一个 agent、诊断脚本）看到陈旧条目会误判「这插件还活着」。重装与崩溃会让这种残留累积。
+
+新增 `pruneDeadInstances()`，在 `apply()` 发布自己之前清一次。三条安全约束：
+
+| 约束 | 理由 |
+|---|---|
+| 只有 `pid` 是数字且**确证已死**才删 | 没记 pid 的条目不能猜 |
+| **绝不动自己那条**，哪怕探活说它死了 | 一次误判不能让实例从自己的登记表里消失 |
+| 损坏文件跳过不删 | 留给人看，不替人下结论 |
+
+双端实测：本机造 `pid=999999` 假条目 → 重启后自动清掉；PC106 原有 3 个（2 死）→
+重启后只剩 1 个活。新增 5 条断言（含三条边界），`platform/registry.test.mjs` 23 → 28 项。
+
+### ⚠️ 一条必须记住的架构事实
+
+主控复核时指出，我实测确认：**`/x` 面与 A2A 面是同一个 node 进程的两个 listener**
+（同一个 pid 同时持有 `127.0.0.1` 与 `0.0.0.0` 两个 socket）。
+
+所以「`/x` 只绑回环」不是进程隔离，而是**同一进程内两个 listener 的配置差**。
+将来要开跨机 web-submit，最省事的近路就是给这个进程再加一个 `0.0.0.0` listener ——
+那会连带把 `/x` 推到网络，而代码改动看起来完全不像「暴露 Web UI」。
+这比 socat 转发危险得多。已在 `platform/registry.js` 的 docblock 里写下反向警告：
+**扩 A2A 监听范围前，必须确认新 listener 不会落到 web-submit 的 `/x` router 上。**
+
+## v0.6.8
+
+**三条已实证的安全/资源缺陷 + 桌面版版本探测 + `a2a_call` 字段透出。**
+
+全部为本机 Linux 与 PC106 Windows 桌面版双端真机复现后修复，并各带回归断言。
+
+| # | 缺陷 | 现象（实测） | 修法 |
+|---|---|---|---|
+| 1 | **A2A 请求期 fail-open** | `resolveToken` 每请求现读 env，运行期被清空返回 `""`；旧代码 `constantTimeEqual("", "")` 因两个空 Buffer 相等而返回 `true` ⇒ `0.0.0.0:19912` 无鉴权可达，而该端点的 `message/send` 等价本机 RCE。实测：清空 token 后不带凭据请求 **200** | 新增 `authorizeRequest(headers, expected)`：expected 为空直接 <code>false</code>，绝不进入比较。启动期本已 fail-closed，现在请求期也 fail-closed |
+| 2 | **SSE 断连后轮询不退出** | 循环只判 `res.writableEnded`，而客户端 abort 后该值恒 `false`（真实信号是 `res.destroyed`）。实测：15 次「连 2 秒就断」后 CPU ticks 持续上涨不回落，每个 Ctrl-C 泄漏一个永久轮询 + 只增不减的 `seen` 集 | `req/res` 的 `close` 置 `clientGone`；循环条件加 `!res.destroyed`；等待也改成可被 close 打断。实测修复后同样 15 次断连，静置 25s 的 ticks 增量 **121**，低于基线换算值 283 |
+| 3 | **无 `content-type` / `Origin` 校验（CSRF）** | `readBody` 不看类型、全仓无 Origin 校验。实测 `content-type: text/plain` + `Origin: https://evil.example` 的任务**到达业务逻辑**。浏览器简单请求不触发 preflight ⇒ 任意网页可向 `127.0.0.1:3080` 提交 `danger-full-access` 任务 | 新增 `rejectForeignRequest`：写请求强制 `application/json`（否则 415）；`Origin` 必须是回环（字面量 `null` 拒绝）；`Sec-Fetch-Site` 非 `same-origin`/`none` 拒绝 |
+| 4 | **桌面版版本保险丝永久跳过** | 桌面版 asar 里没有 `@deepseek-ai/dsh`，向上 6 层只找到 `dsh-desktop-host` / `dsh-desktop-runtime` / `dsh-desktop`。实测 PC106：`health.dshVersion=null`、`compatible=null`，`>=0.2.1-alpha.4 <0.3.0` 的门**从未生效**，而 README 教调用方看 `compatible` | 新增 `DSH_ALIAS_PACKAGES` + `isDshManifest()`，把三个桌面包名认作同一发行版；上溯深度 6→8。修复后 PC106 实测 `dshVersion="0.2.2-rc.5"`、`compatible:true` |
+| 5 | **`a2a_call` 吞掉服务端补的字段** | v0.6.6 在 `a2a.js:405-417` 补了 `sessionId`/`cwd`/`turn`，但 `callPeer` 只回 4 个键、`output.schema` 也没有它们 ⇒ 那个修复对唯一的消费方（agent 工具）不可达 | `callPeer` 按"有值才出现"透出三者（不造空串），schema 同步；日志加 `sess=` |
+| 6 | **IPv6 回环被自己挡掉** | `new URL("http://[::1]:3080").hostname` 是 `"[::1]"`（带方括号），与 `"::1"` 永不相等 ⇒ IPv6 访问 403 | `isLoopbackHost` 去方括号，并补 `::ffff:7f00:1`（URL 归一化形式） |
+
+新增 `security.test.mjs`（11 条断言）与 `a2a.test.mjs` 的 5 条鉴权断言，锁死上述行为。
+
 ## v0.6.7
 
 **实例登记表：宿主端口由 OS 分配、每次重启都变，现在由插件自己公布，外部不再扫端口猜。**

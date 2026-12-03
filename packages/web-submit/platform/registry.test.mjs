@@ -19,6 +19,7 @@
  * @author 喵
  */
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import {
   REGISTRY_DIRNAME,
   STALE_AFTER_MS,
@@ -30,6 +31,7 @@ import {
   withdrawInstance,
   readInstances,
   pickInstance,
+  pruneDeadInstances,
 } from "./registry.js";
 
 let pass = 0;
@@ -85,15 +87,15 @@ function fakeFs(seed = {}) {
 
 // ── ① 路径解析 ─────────────────────────────────────────────────
 t("DSH_HOME 优先于 home", () => {
-  assert.equal(registryDir({ env: { DSH_HOME: "/data/.dsh" }, home: "/home/u" }), "/data/.dsh/" + REGISTRY_DIRNAME);
+  assert.equal(registryDir({ env: { DSH_HOME: "/data/.dsh" }, home: "/fixture/userdir" }), "/data/.dsh/" + REGISTRY_DIRNAME);
 });
 
 t("无 DSH_HOME 回落 ~/.dsh", () => {
-  assert.equal(registryDir({ env: {}, home: "/home/u" }), "/home/u/.dsh/" + REGISTRY_DIRNAME);
+  assert.equal(registryDir({ env: {}, home: "/fixture/userdir" }), "/fixture/userdir/.dsh/" + REGISTRY_DIRNAME);
 });
 
 t("DSH_HOME 是空白串 → 仍走回落（不能被空白骗）", () => {
-  assert.equal(registryDir({ env: { DSH_HOME: "   " }, home: "/home/u" }), "/home/u/.dsh/" + REGISTRY_DIRNAME);
+  assert.equal(registryDir({ env: { DSH_HOME: "   " }, home: "/fixture/userdir" }), "/fixture/userdir/.dsh/" + REGISTRY_DIRNAME);
 });
 
 t("两者都拿不到 → undefined，不猜路径", () => {
@@ -101,7 +103,7 @@ t("两者都拿不到 → undefined，不猜路径", () => {
 });
 
 t("Windows 反斜杠路径不做转换（交给 node:path 的可移植性）", () => {
-  const dir = registryDir({ env: { DSH_HOME: "I:\\dsh-data\\.dsh" }, home: "/home/u" });
+  const dir = registryDir({ env: { DSH_HOME: "I:\\dsh-data\\.dsh" }, home: "/fixture/userdir" });
   assert.ok(dir.endsWith(REGISTRY_DIRNAME));
   assert.ok(dir.includes("I:\\dsh-data\\.dsh"));
 });
@@ -254,6 +256,62 @@ t("没有活实例 → undefined", () => {
 
 t("STALE_AFTER_MS 至少留三个心跳的余量", () => {
   assert.ok(STALE_AFTER_MS >= HEARTBEAT_MS * 3);
+});
+
+// ── 死条目清理（2026-12-03 主控验收时提出）─────────────────────────────
+// 背景：被杀掉的进程没机会删自己的文件，条目会堆积。PC106 实测 3 个文件只有
+// 1 个 pid 活着。读者侧已正确标 pidAlive:false，但「直接读文件」的调用方会连到
+// 死端口，所以启动时主动清一次。
+
+/** Seed a registry dir with one entry per record, through the fake fs. */
+function seed(dir, records) {
+  const fs = fakeFs();
+  for (const record of records) {
+    const full = instanceRecord({ now: () => record.updatedAt ?? 1000, ...record });
+    fs.writeFileSync(join(dir, entryFileName(full)), JSON.stringify(full));
+  }
+  return fs;
+}
+
+t("pruneDeadInstances 删掉 pid 已死的条目，留下活着的", () => {
+  const dir = "/reg";
+  const fs = seed(dir, [
+    { pid: 111, port: 5000, updatedAt: 1000 },
+    { pid: 222, port: 5001, updatedAt: 2000 },
+  ]);
+  const removed = pruneDeadInstances({ dir, fs, isAlive: (pid) => pid === 222, selfPid: 999 });
+  assert.deepEqual(removed, [entryFileName({ pid: 111, port: 5000 })]);
+  assert.equal(fs.readdirSync(dir).length, 1);
+});
+
+t("pruneDeadInstances 绝不动自己那条，哪怕探活说它死了", () => {
+  const dir = "/reg";
+  const fs = seed(dir, [{ pid: 555, port: 6000, updatedAt: 1000 }]);
+  const removed = pruneDeadInstances({ dir, fs, isAlive: () => false, selfPid: 555 });
+  assert.deepEqual(removed, []);
+  assert.equal(fs.readdirSync(dir).length, 1, "自己的条目必须留着");
+});
+
+t("pruneDeadInstances 不动没有 pid 的条目（不能猜）", () => {
+  const dir = "/reg";
+  const fs = fakeFs();
+  fs.writeFileSync(join(dir, "instance-0-7000.json"), JSON.stringify({ port: 7000, updatedAt: 1000 }));
+  const removed = pruneDeadInstances({ dir, fs, isAlive: () => false, selfPid: 1 });
+  assert.deepEqual(removed, []);
+});
+
+t("pruneDeadInstances 跳过损坏文件而不是删掉它", () => {
+  const dir = "/reg";
+  const fs = fakeFs();
+  const name = entryFileName({ pid: 333, port: 8000 });
+  fs.writeFileSync(join(dir, name), "{ not json");
+  const removed = pruneDeadInstances({ dir, fs, isAlive: () => false, selfPid: 1 });
+  assert.deepEqual(removed, []);
+  assert.equal(fs.readdirSync(dir).length, 1, "损坏文件应留给人看");
+});
+
+t("pruneDeadInstances 拿不到目录时返回空数组而不抛", () => {
+  assert.deepEqual(pruneDeadInstances({ env: {}, home: "" }), []);
 });
 
 console.log("");

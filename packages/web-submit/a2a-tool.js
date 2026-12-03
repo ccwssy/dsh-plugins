@@ -167,13 +167,30 @@ export async function callPeer(options) {
   const text = artifactText(result.artifacts);
   const contextId = typeof result.contextId === "string" ? result.contextId : (message.contextId ?? "");
 
+  // `sessionId`/`cwd`/`turn` are the peer's own additions on top of the A2A
+  // protocol (0.6.6 put them on `result` so a caller could locate the session
+  // and continue it). Dropping them here made that fix unreachable from the one
+  // consumer that matters — the agent tool. Absent stays absent: never invent an
+  // empty string, because a caller would then "continue" a nonexistent session.
+  const located = {};
+  if (typeof result.sessionId === "string" && result.sessionId !== "") located.sessionId = result.sessionId;
+  if (typeof result.cwd === "string" && result.cwd !== "") located.cwd = result.cwd;
+  if (typeof result.turn === "number" && Number.isFinite(result.turn)) located.turn = result.turn;
+
   if (typeof logger?.log === "function") {
     logger.log(
       "dsh-web-submit a2a_call: peer=" + options.peer + " task=" + String(result.id ?? "(none)") +
-        " state=" + (state || "(none)") + " chars=" + String(text.length),
+        " state=" + (state || "(none)") + " chars=" + String(text.length) +
+        " sess=" + String(located.sessionId ?? "-"),
     );
   }
-  return { text, state, taskId: typeof result.id === "string" ? result.id : "", contextId };
+  return {
+    text,
+    state,
+    taskId: typeof result.id === "string" ? result.id : "",
+    contextId,
+    ...located,
+  };
 }
 
 /** The registration definition handed to `ctx.tools.register`. */
@@ -214,6 +231,12 @@ export function a2aCallDefinition(options) {
           state: { type: "string" },
           taskId: { type: "string" },
           contextId: { type: "string" },
+          // Echoed from the peer when it reports them, so a caller can locate
+          // the session it just created and continue it. Optional: not every
+          // peer implements the extension.
+          sessionId: { type: "string" },
+          cwd: { type: "string" },
+          turn: { type: "number" },
         },
         required: ["text", "state"],
         additionalProperties: false,

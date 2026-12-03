@@ -14,9 +14,9 @@
       #   # a2a_call 工具的对端表：改这里即可增删对端，无需碰任何脚本。
       #   a2aPeers:
       #     miao:
-      #       url: 'http://192.168.2.4:9901/a2a'
+      #       url: 'http://<peer-host>:9901/a2a'
       #       tokenFile: 'I:\dsh_ops\secrets\a2a-miao.token'   # 或直接写 token
       #     xiaoyu2:
-      #       url: 'http://192.168.2.240:19912/a2a'
+      #       url: 'http://<peer-host>:19912/a2a'
       #       token: '<peer-token>'
       #   a2aPeerTimeoutMs: 600000      # 单次对端调用超时

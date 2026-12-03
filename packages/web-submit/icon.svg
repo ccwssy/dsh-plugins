@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <!-- headless 派工通道：一条从终端送进窗口的箭头。
+       "任务离开 CLI、进入正在运行的 web 进程"是插件唯一要做的事，
+       所以主体是箭头而非窗口；窗口只画右上角一小段轮廓作为落点。 -->
+  <path d="M6.2 12.4h10.6l3.4 3.6H6.2Z" fill="#3f7d6e" opacity="0.35"/>
+  <path d="M6.2 12.4v13.2a2 2 0 0 0 2 2h19.6a2 2 0 0 0 2-2V9.4a2 2 0 0 0-2-2H16.8"
+        fill="none" stroke="#3f7d6e" stroke-width="2.1" stroke-linecap="round"
+        stroke-linejoin="round"/>
+  <path d="M8.8 17.2l3.6 2.6-3.6 2.6" fill="none" stroke="#3f7d6e"
+        stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M15.6 22.4h3.2" fill="none" stroke="#3f7d6e" stroke-width="2.1"
+        stroke-linecap="round"/>
+  <path d="M21.6 15.6h7.8m0 0-2.9-2.9m2.9 2.9-2.9 2.9" fill="none" stroke="#c2603f"
+        stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
