@@ -224,6 +224,87 @@ export function pickInstance(options = {}) {
 }
 
 /**
+ * Delete entries whose process is gone.
+ *
+ * A killed process cannot remove its own file, so dead entries accumulate
+ * (measured 2026-12-03 on PC106: three files, only one pid alive). Reading
+ * already marks them `pidAlive:false`, which is why this is housekeeping rather
+ * than correctness.
+ *
+ * WHO this protects: readers ON THE SAME MACHINE — a human running `cat`, another
+ * agent, a diagnostic script. Reinstalls and crashes pile stale entries up on one
+ * host, and a reader that trusts the directory concludes "the plugin is still
+ * running". Do NOT justify this by a cross-machine story: the `/x` port binds
+ * loopback only (`127.0.0.1`) and this registry is a local path, so a remote
+ * caller can neither read these files nor reach those ports. The A2A surface is
+ * the only cross-machine path, and it does not consult this registry.
+ *
+ * ⚠️ THE `/x` AND A2A LISTENERS ARE THE SAME PROCESS — two listeners with
+ * different bind addresses inside one host object (measured: one pid owning both
+ * a `127.0.0.1` socket and a `0.0.0.0` socket). So "the `/x` surface is loopback
+ * only" is a per-listener configuration difference, NOT process isolation. The
+ * cheapest way to widen the A2A surface is to add another `0.0.0.0` listener to
+ * this process — and the shortest wrong version of that change points an
+ * exposed listener at the web-submit router, publishing `/x` to the network.
+ * Before widening any listen address here, verify the new listener cannot reach
+ * the `/x` router (see the prefix check in index.js). This is more dangerous
+ * than an external forwarder such as socat, because nothing about the code
+ * change looks like "exposing the web UI".
+ *
+ * Two safety rules:
+ *   - only delete when the recorded pid is POSITIVELY gone (`pidAlive === false`
+ *     and the pid is a number); a record with no pid is left alone;
+ *   - never delete this process's own entry, even if the liveness probe is
+ *     unreliable, so a false negative cannot make an instance disappear from
+ *     its own registry.
+ *
+ * @returns the names that were removed (empty when nothing qualified).
+ */
+export function pruneDeadInstances(options = {}) {
+  const now = typeof options.now === "function" ? options.now() : Date.now();
+  const dir = options.dir ?? registryDir(options);
+  if (dir === void 0) return [];
+  const fs = { readdirSync, readFileSync, rmSync, ...(options.fs ?? {}) };
+  const isAlive = options.isAlive ?? defaultPidAlive;
+  const self = typeof options.selfPid === "number" ? options.selfPid : process.pid;
+
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+
+  const removed = [];
+  for (const name of names) {
+    if (!name.startsWith("instance-") || !name.endsWith(".json")) continue;
+    const file = join(dir, name);
+    let record;
+    try {
+      record = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      // Unreadable or half-written: leave it for a human rather than guessing.
+      continue;
+    }
+    if (record === null || typeof record !== "object") continue;
+    const pid = record.pid;
+    if (typeof pid !== "number" || pid <= 0) continue;
+    if (pid === self) continue;
+    if (isAlive(pid)) continue;
+    try {
+      fs.rmSync(file, { force: true });
+      removed.push(name);
+    } catch {
+      // Discovery is an optimisation; a failed prune must never throw upward.
+    }
+  }
+  // Touch `now` so a caller-supplied clock stays part of the documented API even
+  // though pruning does not need an age threshold.
+  void now;
+  return removed;
+}
+
+/**
  * Is this pid running? `kill(pid, 0)` is the portable probe: it throws ESRCH
  * when the process is gone and EPERM when it exists but belongs to someone
  * else — and "exists but not mine" still counts as alive.

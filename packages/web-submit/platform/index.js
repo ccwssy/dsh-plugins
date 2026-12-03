@@ -49,4 +49,5 @@ export {
   withdrawInstance,
   readInstances,
   pickInstance,
+  pruneDeadInstances,
 } from "./registry.js";

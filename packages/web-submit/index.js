@@ -193,10 +193,42 @@ function readManifest(file) {
 }
 
 /**
+ * Package names that ship the same dsh release as `@deepseek-ai/dsh`.
+ *
+ * A packaged Desktop build has no `@deepseek-ai/dsh` package at all: the CLI is
+ * vendored into `app.asar` under other names. Measured on PC106 (0.2.2-rc.5),
+ * walking up from the host entry point finds exactly these, all stamped with
+ * the CLI version:
+ *
+ *   .../app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/package.json
+ *   .../app.asar/dsh/package.json          -> @deepseek-ai/dsh-desktop-runtime
+ *   .../app.asar/package.json              -> @deepseek-ai/dsh-desktop
+ *
+ * Without them `detectDshVersion()` returns undefined on Desktop, which makes
+ * `health.dshVersion`/`compatible` null and silently disables the runtime
+ * version gate — the plugin looks fine while the supported-range check never
+ * runs.
+ */
+export const DSH_ALIAS_PACKAGES = Object.freeze([
+  "@deepseek-ai/dsh",
+  "@deepseek-ai/dsh-desktop-runtime",
+  "@deepseek-ai/dsh-desktop",
+  "@deepseek-ai/dsh-desktop-host",
+]);
+
+/** Does this manifest belong to the dsh distribution (CLI or Desktop wrapper)? */
+export function isDshManifest(manifest) {
+  return manifest !== void 0 && DSH_ALIAS_PACKAGES.includes(manifest.name);
+}
+
+/**
  * Best-effort host dsh version. `DSH_VERSION` wins (containers, Desktop);
  * otherwise walk up from the launching entry point (the npm/pnpm `dsh` shim
  * resolves into `<...>/@deepseek-ai/dsh/lib/bin.js`), then try package
  * resolution. undefined means unknown — callers must not block on it.
+ *
+ * A packaged Desktop is the case that needs the alias list: its entry point is
+ * inside `app.asar` and no `@deepseek-ai/dsh` exists to be found.
  */
 export function detectDshVersion() {
   const fromEnv = process.env.DSH_VERSION;
@@ -213,23 +245,27 @@ export function detectDshVersion() {
   }
   for (const start of starts) {
     let dir = dirname(start);
-    for (let depth = 0; depth < 6; depth += 1) {
+    for (let depth = 0; depth < 8; depth += 1) {
       const manifest = readManifest(join(dir, "package.json"));
-      if (manifest !== void 0 && manifest.name === "@deepseek-ai/dsh") return manifest.version;
+      // Desktop puts `dsh-desktop-runtime` four levels up, so the walk is one
+      // step deeper than the CLI-only case used to need.
+      if (isDshManifest(manifest) && parseVersion(manifest.version) !== void 0) return manifest.version;
       const parent = dirname(dir);
       if (parent === dir) break;
       dir = parent;
     }
   }
 
-  try {
-    const resolved = import.meta.resolve?.("@deepseek-ai/dsh/package.json");
-    if (typeof resolved === "string" && resolved.startsWith("file:")) {
-      const manifest = readManifest(decodeURIComponent(new URL(resolved).pathname));
-      if (manifest !== void 0 && manifest.name === "@deepseek-ai/dsh") return manifest.version;
+  for (const specifier of ["@deepseek-ai/dsh/package.json", "@deepseek-ai/dsh-desktop-runtime/package.json"]) {
+    try {
+      const resolved = import.meta.resolve?.(specifier);
+      if (typeof resolved === "string" && resolved.startsWith("file:")) {
+        const manifest = readManifest(decodeURIComponent(new URL(resolved).pathname));
+        if (isDshManifest(manifest) && parseVersion(manifest.version) !== void 0) return manifest.version;
+      }
+    } catch {
+      // not resolvable from a profile install — try the next candidate
     }
-  } catch {
-    // not resolvable from a profile install — version stays unknown
   }
   return void 0;
 }
@@ -252,6 +288,7 @@ import {
   registryDir,
   instanceRecord,
   publishInstance,
+  pruneDeadInstances,
   withdrawInstance,
   readInstances,
   pickInstance,
@@ -272,15 +309,76 @@ export {
   pickInstance,
 };
 
-/** Exported so the A2A surface applies the exact same loopback rule (R8). */
+/**
+ * Exported so the A2A surface applies the exact same loopback rule (R8).
+ *
+ * `new URL("http://[::1]:3080").hostname` is `"[::1]"` — the brackets are part
+ * of the WHATWG serialization — so comparing against a bare `"::1"` never
+ * matched and an IPv6 loopback visit was 403'd. Both spellings are accepted,
+ * and IPv4-mapped `::ffff:127.0.0.1` counts as loopback too.
+ */
 export function isLoopbackHost(host) {
   if (!host) return false;
+  let name;
   try {
-    const u = new URL("http://" + host);
-    return u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "::1";
+    name = new URL("http://" + host).hostname.toLowerCase();
   } catch {
     return false;
   }
+  if (name.startsWith("[") && name.endsWith("]")) name = name.slice(1, -1);
+  return (
+    name === "127.0.0.1" ||
+    name === "localhost" ||
+    name === "::1" ||
+    name === "::ffff:127.0.0.1" ||
+    // The WHATWG URL parser normalizes IPv4-mapped IPv6 to hex groups.
+    name === "::ffff:7f00:1"
+  );
+}
+
+/**
+ * Reject a state-changing request that a browser could have forged.
+ *
+ * The Host check above stops DNS rebinding, but it cannot stop a plain web page:
+ * a cross-origin `fetch` with `content-type: text/plain` is a CORS *simple
+ * request*, so the browser sends it without a preflight and only withholds the
+ * response. The request still lands, and `POST /x/headless` with
+ * `permission: danger-full-access` is local code execution. Measured before the
+ * fix: `content-type: text/plain` with `Origin: https://evil.example` reached
+ * the handler.
+ *
+ * Two independent gates, both cheap:
+ *   - a JSON content type, which a simple request cannot produce;
+ *   - an `Origin`/`Sec-Fetch-Site` check, which refuses the cross-site case by
+ *     identity rather than by header shape.
+ *
+ * @param req - the incoming request.
+ * @returns `undefined` when allowed, else the HTTP status and message to send.
+ */
+export function rejectForeignRequest(req) {
+  const method = String(req.method ?? "").toUpperCase();
+  const origin = req.headers.origin;
+  if (typeof origin === "string" && origin !== "") {
+    // "null" is what a sandboxed iframe or a file:// page sends.
+    let host = "";
+    try {
+      host = new URL(origin).host;
+    } catch {
+      return { status: 403, error: "cross-origin request refused" };
+    }
+    if (!isLoopbackHost(host)) return { status: 403, error: "cross-origin request refused" };
+  }
+  const site = req.headers["sec-fetch-site"];
+  if (typeof site === "string" && site !== "" && site !== "same-origin" && site !== "none") {
+    return { status: 403, error: "cross-site request refused" };
+  }
+  if (method === "POST" || method === "PUT" || method === "PATCH") {
+    const type = String(req.headers["content-type"] ?? "").toLowerCase();
+    if (!type.includes("application/json")) {
+      return { status: 415, error: "content-type must be application/json" };
+    }
+  }
+  return void 0;
 }
 
 /** Exported so the A2A surface reads bodies with the same limits and errors. */
@@ -726,6 +824,13 @@ export async function apply(ctx, config) {
       handler: async (req, res) => {
         if (!isLoopbackHost(req.headers.host)) {
           sendJson(res, 403, { ok: false, error: "forbidden" });
+          return;
+        }
+        // Second gate: refuse browser-forged cross-site writes. See
+        // rejectForeignRequest for why the Host check alone is not enough.
+        const foreign = rejectForeignRequest(req);
+        if (foreign !== void 0) {
+          sendJson(res, foreign.status, { ok: false, error: foreign.error });
           return;
         }
         const url = new URL(req.url, "http://localhost");
@@ -1195,15 +1300,35 @@ export async function apply(ctx, config) {
           const seen = new Set();
           let sawEnd = false;
           let drain = 0;
+          // A client that hangs up must stop the poll loop.
+          //
+          // `res.writableEnded` only says "this end called end()" — it stays
+          // false when the PEER disconnects, which is the normal way an SSE
+          // consumer stops (`curl -N … | head`, Ctrl-C, a browser tab close).
+          // Measured before the fix: after an abort the loop kept calling
+          // readHistory and writing to a dead socket until the process ended,
+          // leaking one timer plus a monotonic `seen` set per interruption.
+          let clientGone = false;
+          const markGone = () => {
+            clientGone = true;
+          };
+          req.on("close", markGone);
+          res.on("close", markGone);
+          const alive = () => !clientGone && !res.destroyed && !res.writableEnded;
+          /** Write only while the socket is still there; a failed write means gone. */
+          const send = (chunk) => {
+            if (!alive()) return false;
+            return res.write(chunk) !== false;
+          };
           try {
-            while (!res.writableEnded) {
+            while (alive()) {
               const history = await readHistory(sid, 40);
               for (const e of history.events || []) {
                 const ev = e.event || e;
                 if (seen.has(ev.seq)) continue;
                 seen.add(ev.seq);
                 const frame = { type: ev.type, seq: ev.seq, time: ev.time, data: ev.data };
-                res.write("data: " + JSON.stringify(frame) + "\n\n");
+                send("data: " + JSON.stringify(frame) + "\n\n");
                 if (ev.type === "turn/end") {
                   sawEnd = true;
                   drain = 0;
@@ -1212,16 +1337,29 @@ export async function apply(ctx, config) {
               if (sawEnd) {
                 drain += 1;
                 if (drain >= 3) {
-                  res.write("data: " + JSON.stringify({ type: "stream/end", sessionId: sid }) + "\n\n");
+                  send("data: " + JSON.stringify({ type: "stream/end", sessionId: sid }) + "\n\n");
                   break;
                 }
               }
-              await new Promise((r) => setTimeout(r, config.pollIntervalMs));
+              // Bail out of the sleep as soon as the peer leaves: waiting a
+              // full poll interval here would keep a dead client's timer alive.
+              await new Promise((resolve) => {
+                const timer = setTimeout(resolve, config.pollIntervalMs);
+                timer.unref?.();
+                const stop = () => {
+                  clearTimeout(timer);
+                  resolve();
+                };
+                req.once("close", stop);
+                res.once("close", stop);
+              });
             }
           } catch {
             // stream ends on error; client can fall back to /status
           } finally {
-            res.end();
+            req.off("close", markGone);
+            res.off("close", markGone);
+            if (!res.writableEnded) res.end();
           }
           return;
         }
@@ -1336,6 +1474,21 @@ export async function apply(ctx, config) {
       shell: restartSupervision().mode,
       cwd: process.cwd(),
     });
+    // 先清掉本机上已死进程留下的条目，再发布自己。
+    //
+    // 被杀掉的实例没机会删自己的文件，条目会一直堆积（2026-12-03 在 PC106
+    // 实测：3 个文件只有 1 个 pid 活着）。读者侧本就会标 pidAlive:false，
+    // 但**同机**读者（人工 cat、另一个 agent、诊断脚本）看到陈旧条目会误判
+    // 「这插件还活着」。重装与崩溃会让这种残留累积。
+    //
+    // 注意：这不是跨机问题。`/x` 只绑回环、本目录是本机路径，远端调用方
+    // 既读不到文件也连不上端口；唯一跨机的 A2A 面不查这张表。
+    // 清理失败一律忽略：发现机制是优化，不能反过来拖住启动。
+    try {
+      pruneDeadInstances();
+    } catch {
+      // never let housekeeping break activation
+    }
     const written = publishInstance(record);
     if (!written) {
       // 只告警：写不进去不影响 /x 与 A2A 本身，只是外部发现退化为扫端口。
