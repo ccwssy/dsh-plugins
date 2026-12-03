@@ -18,6 +18,7 @@
  */
 import assert from "node:assert/strict";
 import { taskSnapshot } from "./a2a.js";
+import { authorizeRequest, resolveToken } from "./a2a-server.js";
 
 let pass = 0;
 let fail = 0;
@@ -95,6 +96,40 @@ t("agentPreset 差异仍被标出", () => {
   const snap = taskSnapshot({ ...base, agentPreset: "ptc", requestedAgentPreset: "qingyu" });
   assert.equal(snap.status.agentPreset, "ptc");
   assert.equal(snap.status.requestedAgentPreset, "qingyu");
+});
+
+// ── A2A 鉴权：空 token 必须关闭，不能退化成空串互比 ─────────────────────
+// 缺陷背景（2026-12-03 实测）：`resolveToken` 每次请求现读 env，运行期被清空
+// 则返回 ""；旧代码直接 `constantTimeEqual(bearerToken(h), "")`，而两个空
+// Buffer 的 timingSafeEqual 返回 true → 0.0.0.0:19912 变成无鉴权入口。
+// 这三条断言锁死「未配置 = 拒绝」，而不是「未配置 = 放行」。
+
+t("authorizeRequest：未配置 token 时，无凭据请求被拒", () => {
+  assert.equal(authorizeRequest({}, ""), false);
+  assert.equal(authorizeRequest({ authorization: "Bearer " }, ""), false);
+});
+
+t("authorizeRequest：未配置 token 时，哪怕带任意 token 也拒", () => {
+  assert.equal(authorizeRequest({ authorization: "Bearer anything" }, ""), false);
+});
+
+t("authorizeRequest：配了 token 后行为照旧（对则过，错则拒，缺失则拒）", () => {
+  const good = { authorization: "Bearer s3cret" };
+  assert.equal(authorizeRequest(good, "s3cret"), true);
+  assert.equal(authorizeRequest({ authorization: "Bearer wrong" }, "s3cret"), false);
+  assert.equal(authorizeRequest({}, "s3cret"), false);
+});
+
+t("authorizeRequest：大小写与制表符按既有 bearerToken 规则处理", () => {
+  assert.equal(authorizeRequest({ authorization: "bearer\ts3cret" }, "s3cret"), true);
+  assert.equal(authorizeRequest({ authorization: "BEARER s3cret" }, "s3cret"), true);
+});
+
+t("resolveToken：config 优先于 env，空白视为未配置", () => {
+  assert.equal(resolveToken({ a2aToken: "cfg" }, { DSH_A2A_TOKEN: "env" }), "cfg");
+  assert.equal(resolveToken({ a2aToken: "  " }, { DSH_A2A_TOKEN: "env" }), "env");
+  assert.equal(resolveToken({}, { DSH_A2A_TOKEN: "   " }), "");
+  assert.equal(resolveToken({}, {}), "");
 });
 
 console.log("");
