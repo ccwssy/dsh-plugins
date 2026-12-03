@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <!-- 青羽模式：一根收拢的羽毛，象征"把上下文压到最少"。
+       单一主体、无背景块（面板自己画 tile）、无文字、无渐变引用。 -->
+  <path d="M27.5 6.5c-8.6 0-15 5.2-15 12.6 0 2.1.6 4 1.6 5.5l-4.4 4.4a1.6 1.6 0 0 0 2.3 2.3l4.4-4.4c1.5 1 3.4 1.6 5.5 1.6 7.4 0 12.6-6.4 12.6-15V8.1a1.6 1.6 0 0 0-1.6-1.6h-5.4Z"
+        fill="#4f7cac"/>
+  <path d="M12.8 24.7c3.4-6.1 8.3-10.3 14.2-12.6" fill="none"
+        stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" opacity="0.92"/>
+  <path d="M20.4 19.6l-.5 4.2M23.6 16.2l-.4 3.4" fill="none"
+        stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" opacity="0.7"/>
+</svg>

@@ -114,8 +114,17 @@ export function instructionPath(settings) {
  * path so the block reads like the loader's own `~/.dsh/AGENTS.md` line.
  *
  * Two shortenings, in this order: an explicit `$DSH_HOME` renders as
- * `$DSH_HOME/...` (the loader does the same for a non-default root), and a home
- * directory prefix renders as `~/...`. Anything else stays absolute.
+ * `$DSH_HOME/...` **only when it names a non-default root** (the loader does
+ * the same via `dsh-home-paths`' `rootDisplay`), and a home directory prefix
+ * renders as `~/...`. Anything else stays absolute.
+ *
+ * The "non-default" qualifier is not cosmetic. `DSH_HOME` is commonly exported
+ * as the default root itself (`DSH_HOME=~/.dsh`, which is what the packaged
+ * unit does here). Labeling that case `$DSH_HOME` tells the model — which
+ * cannot read environment variables — that this file sits at some
+ * deployment-specific root, when it is simply `~/.dsh`. `rootDisplay` resolves
+ * the same question the same way: compare the resolved root first, then pick
+ * the label.
  * @param settings - resolved settings.
  * @returns a display path.
  */
@@ -124,7 +133,8 @@ export function displayPath(settings) {
   const configured = process.env.DSH_HOME
   if (typeof configured === 'string' && configured.trim() !== '') {
     const root = resolve(configured)
-    if (absolute.startsWith(`${root}/`) || absolute.startsWith(`${root}\\`)) {
+    const defaultRoot = resolve(join(homedir(), '.dsh'))
+    if (root !== defaultRoot && (absolute.startsWith(`${root}/`) || absolute.startsWith(`${root}\\`))) {
       return `$DSH_HOME${absolute.slice(root.length)}`
     }
   }
