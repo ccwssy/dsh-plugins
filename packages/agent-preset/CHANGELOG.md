@@ -2,6 +2,43 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v0.4.1
+
+**修 1 个红测试的根因（`displayPath` 语义偏离宿主）+ 1 处数组别名泄漏。**
+
+### 1. `displayPath` 与 `dsh-home-paths` 的 `rootDisplay` 对齐
+
+现象：`node --test test/` 有 1 项红 —— 期望 `~/.dsh/qingyu/AGENTS.md`，实际
+`$DSH_HOME/qingyu/AGENTS.md`。
+
+**判定是实现 bug，不是测试 bug**，三条独立证据：
+
+1. dsh 自己的语义是「先比路径，再决定标签」：
+   `resolvedRoot === resolve(defaultRoot) ? defaultLabel : '$' + envName`
+   （`dsh-home-paths/lib/index.js:95-97`）。设了 `DSH_HOME` 但它就是默认根时，标签**仍是** `~/.dsh`。
+2. 本文件自己的 docblock 就写着「for a **non-default** root」，实现没做这个判断。
+3. 这个字符串是**注入给模型的**，而模型读不到环境变量 —— `~/.dsh/...` 自解释，
+   `$DSH_HOME/...` 会让模型以为这是某个部署专属根。
+
+修法：`displayPath` 的 `$DSH_HOME` 分支先判 `root !== resolve(join(homedir(), '.dsh'))`。
+
+**受众范围说明**：只影响「`DSH_HOME` 被显式设成默认根」的部署（Linux 本机正是，实测中招）。
+PC106 桌面版的 `DSH_HOME=I:\dsh-data\.dsh` 是真·非默认根，本就应该显示 `$DSH_HOME`，修复后行为不变。
+
+### 2. `pagedToolPatterns` 改为拷贝而非别名
+
+`applyPresetOverrides` 的 paging 分支直接把调用方的数组塞进 row，而同一函数里
+`instructionFileCandidates` 是复制的、且有测试钉住「Copied, not aliased」。
+调用方在本调用之后 push 自己的配置数组，会静默改写**已注册进 registry** 的 row。
+改为 `[...values.pagedToolPatterns]`，并补一条对称断言。
+
+### 3. 合规
+
+- 补 `icon.svg`（36×36，单主体、无文字/脚本/渐变引用），`exports` 放行 `./icon`、`files` 含之 ——
+  这是 dsh 官方 plugin 标准对「插件管理器卡片显示图标」的要求，三包此前都缺。
+
+测试 25 → 27 项，全绿。
+
 ## v0.4.0
 
 - **新增 `preset-instructions` 行：本预设专属指令文件，不再借道用户全局链。**

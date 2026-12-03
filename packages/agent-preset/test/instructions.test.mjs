@@ -180,3 +180,14 @@ test('preset instructions and the loader row are configured independently', () =
   assert.equal(reverse.find(r => r.id === 'agent-instructions').disabled, undefined)
   assert.equal(reverse.find(r => r.id === 'preset-instructions').disabled, true)
 })
+
+test('pagedToolPatterns reach the row as a copy, not an alias', () => {
+  // Same invariant the candidate list above pins. Before this assertion the
+  // paging branch assigned the caller's array by reference, so a later push on
+  // the caller's config silently rewrote rows already handed to the registry.
+  const values = resolveConfig({ pagedToolPatterns: ['mcp__*'] })
+  const [row] = applyPresetOverrides(rowsWith(), values).filter(r => r.id === 'paging')
+  assert.deepEqual(row.config.pagedToolPatterns, ['mcp__*'])
+  values.pagedToolPatterns.push('browser_*')
+  assert.deepEqual(row.config.pagedToolPatterns, ['mcp__*'])
+})

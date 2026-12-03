@@ -319,7 +319,11 @@ export function applyPresetOverrides(rows, values, options = {}) {
     }
     if (row.id === PAGING_ROW_ID) {
       const config = { ...row.config }
-      if (values.pagedToolPatterns !== undefined) config.pagedToolPatterns = values.pagedToolPatterns
+      // Copied, not aliased — same rule the instructions row below follows and
+      // that `test/instructions.test.mjs` pins for `instructionFileCandidates`.
+      // Aliasing let a caller push onto its own config array after this call and
+      // silently change the rows already registered with the preset registry.
+      if (values.pagedToolPatterns !== undefined) config.pagedToolPatterns = [...values.pagedToolPatterns]
       if (values.maxActiveNamespaces !== undefined) config.maxActiveNamespaces = values.maxActiveNamespaces
       if (values.pagedToolPatterns !== undefined && values.pagedToolPatterns.length === 0) {
         // An empty pattern list means paging is off: mounting the row would
