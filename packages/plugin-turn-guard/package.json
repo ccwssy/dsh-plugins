@@ -1,6 +1,6 @@
 {
   "name": "dsh-guard-turn-complete",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "堵住 dsh 的假完成：turn 即将判为 completed 但最后一步没有任何 tool call 时，注入续跑消息强制它继续干活。",
   "keywords": [
     "deepseek",
@@ -23,14 +23,16 @@
       "default": "./lib/index.js"
     },
     "./package.json": "./package.json",
-    "./locale/*.json": "./locale/*.json"
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "files": [
     "lib",
     "cordis.patch.yml",
     "README.md",
     "CHANGELOG.md",
-    "locale"
+    "locale",
+    "icon.svg"
   ],
   "dsh": {
     "bundle": {
@@ -42,10 +44,11 @@
     "version": "node -e \"console.log(require('./package.json').version)\""
   },
   "engines": {
-    "node": ">=22.19"
+    "node": ">=22.19",
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": "0.2.2-rc.5"
+    "@deepseek-ai/dsh": ">=0.2.2-rc.5 <0.3.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh": {

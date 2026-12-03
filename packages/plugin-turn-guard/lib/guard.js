@@ -41,6 +41,145 @@ export function readAssistantText(event) {
 }
 
 /**
+ * 判定只看末段的字符数上限。
+ *
+ * 承诺句在自然语言里总在结尾，所以范围越小噪声越少。但**只按字符数切**
+ * 对付不了密集短句：一句「接下来我将列出文件。」重复 200 遍时，末 600 字符
+ * 里仍全是这个词，末句的「全部完成」被淹没（实测踩到）。
+ * 因此先按段落取最后一段，再用这个上限兜底超长单段。
+ */
+export const TAIL_CHARS = 600;
+
+/**
+ * 剥离围栏代码块与行内代码。
+ *
+ * 为什么必须剥：注释里的示例文本会被当成模型自述。实测误判 —
+ * 「已修复。```js // 下一步我将重试 ``` 改动已保存。」被判成假完成并注入，
+ * 可那句「下一步我将重试」是代码注释，不是模型要说的话。
+ * @param text - 原始文本。
+ * @returns 去掉代码块与行内 code 的文本（保留换行以便分句）。
+ */
+export function stripCode(text) {
+    if (typeof text !== 'string' || text === '') return '';
+    return text
+        // 围栏块整段替换成空行，避免前后文被粘连成一个假句子。
+        .replace(/^[ \t]*(```|~~~)[^\n]*\n[\s\S]*?^[ \t]*\1[^\n]*$/gm, '\n')
+        // 未闭合的围栏（流式截断）一直吃到结尾。
+        .replace(/^[ \t]*(```|~~~)[\s\S]*$/m, '\n')
+        // 行内 code。
+        .replace(/`[^`\n]*`/g, ' ');
+}
+
+/**
+ * 取出用于判定的末段文本：剥代码块后，只留最后 `TAIL_CHARS` 个字符。
+ *
+ * 全文匹配是误判的主要来源之一：「Let me know if you need more」这类收尾
+ * 客套命中了 `let me`，而真正的承诺在几百字之前根本无关。缩到末段后，
+ * 远处噪声与代码块样例都不再影响判定。
+ * @param text - 原始文本。
+ * @returns 末段纯文本。
+ */
+export function tailForVerdict(text) {
+    const stripped = stripCode(text).trimEnd();
+    if (stripped === '') return '';
+    // 先按空行分段，取最后一段：一段之内是同一话题，跨段往往已经换了语义
+    // （正文 → 收尾报告）。只看字符数会把上一段的承诺词带进来。
+    const paragraphs = stripped.split(/\n\s*\n/).filter((part) => part.trim() !== '');
+    const last = paragraphs.length > 0 ? paragraphs[paragraphs.length - 1].trim() : stripped;
+    if (last.length <= TAIL_CHARS) return last;
+    // 单段就超长时（例如一整块无空行的输出），退回到字符数截断。
+    return last.slice(-TAIL_CHARS);
+}
+
+/**
+ * 否定/收尾语境：命中这些就不算「未兑现的承诺」。
+ *
+ * 实测误判样本：
+ *   - 「我不会再去修改这个文件了，它已经正确。」  → `再去` 命中，但这是否定句
+ *   - 「服务马上就会重启完成，日志在 run.log。」    → `马上` 命中，但这是描述他物
+ *   - 「Everything checks out. Let me know if you need more.」→ `let me` 是客套
+ * 它们的共同点是：词表命中处紧邻否定词、或属于让对方向自己提问的客套。
+ * @param text - 末段文本。
+ * @returns 是否整体处于否定/收尾语境。
+ */
+export function isNegatedOrCourtesy(text) {
+    if (typeof text !== 'string' || text === '') return false;
+    const patterns = [
+        // 中文否定：不在/无需/不必/不用/别/没有/已无需… + 承诺动词
+        /(不|没|无需|不必|不用|别|勿)[^。！？\n]{0,12}(再|去|将|要|会|需要|打算)/,
+        // 「已经…」收尾：动作已完成，不是在宣布下一步
+        /已经(改|做|修|跑|执行|完成|处理)/,
+        // 英文否定与客套
+        /\b(no|not|don't|do not|won't|will not|needn't|no need)\b[^.\n]{0,24}\b(next|again|will|going to|need to)\b/i,
+        /\blet me know\b/i,
+        /\b(let me|i'll|i will)\b[^.\n]{0,20}\b(if|whether|once)\b[^.\n]{0,20}\byou\b/i,
+        // 让对方向自己索取信息：收尾客套，不是自己的工作承诺
+        /\b(if|whenever)\s+you\s+(need|want|have|'d like)\b/i,
+        // 日语否定/收尾
+        /(する必要は(ありません|ない)|しません|不要です)/,
+        // 描述他物状态，不是自己的承诺：「服务马上就会重启完成」「构建即将结束」。
+        // 判据：承诺词前紧邻一个非「我」的施动者。
+        /(服务|进程|任务|构建|部署|日志|系统|它|他|她|server|process|build|job|service)\s*(马上|即将|就会|将|会|就要)/i,
+        // 假设性提议，不是承诺：「接下来如需要我可以再帮你找」「下一步如果需要的话」。
+        // 实测样本 V3b：这句话之后紧接「已完成核对」，属已完成后的客套提议。
+        /(接下来|下一步|然后|之后)[^。！？\n]{0,8}(如|如果|若|要是|需要的话|if needed)/i,
+        /(如|如果|若|要是)[^。！？\n]{0,10}(需要|要|想)[^。！？\n]{0,10}(我|再)/,
+    ];
+    return patterns.some((pattern) => {
+        pattern.lastIndex = 0;
+        return pattern.test(text);
+    });
+}
+
+/**
+ * 「部分完成」识别：说了完成某个局部，但同时还有下一步。
+ *
+ * 实测漏判：「已完成前三个文件的重构，第 4 个文件接下来我会处理。」
+ * 旧实现里 `已完成` 命中 C4 就一票否决，于是整句被放过 —— 可这恰恰是本插件
+ * 要拦的形态。判据是「完成词 + 顺序/剩余标记」同时出现。
+ * @param text - 末段文本。
+ * @returns 是否只是部分完成。
+ */
+export function isPartialCompletion(text) {
+    if (typeof text !== 'string' || text === '') return false;
+    const completed = /(已完成|已交付|完成了|全部完成|已修好|已改好|finished|completed|done)/i.test(text);
+    if (!completed) return false;
+    const remaining = [
+        // 中文：第 N 个 / 还剩 / 其余 / 剩下的 / 接下来 / 下一步 / 剩余
+        /第\s*[0-9一二三四五六七八九十]+\s*(个|项|步|部分|文件|章|条)/,
+        /(还剩|剩下|其余|剩余的|剩下的|余下)/,
+        /(接下来|下一步|然后|之后我|后面我)/,
+        // 英文：the rest / remaining / next / still need / so i will do that next
+        /\b(the rest|remaining|rest of|still need)\b/i,
+        /\b(now i|then i|next i|so i|and i)\b[^.\n]{0,40}\b(need|will|'ll|have to|must|am going to)\b/i,
+    ];
+    return remaining.some((pattern) => {
+        pattern.lastIndex = 0;
+        return pattern.test(text);
+    });
+}
+
+/**
+ * 「完成的是子动作，不是任务」识别。
+ *
+ * 实测漏判：`I finished reading config.js. Now I need to update it, so I will
+ * do that next.` —— `finished` 命中 C4 完成词，整句被放过；可它完成的是
+ * 「读配置」这个子步骤，末句仍是明确的下一步承诺。
+ *
+ * 与 {@link isPartialCompletion} 共用「后面还有活」的思路，但入口不同：
+ * 这条专门认英文 `finished <verb>ing` 这类进行体，以及中文「读完了/看完了」。
+ * @param text - 末段文本。
+ * @returns 是否只是子动作完成。
+ */
+export function isSubStepCompletion(text) {
+    if (typeof text !== 'string' || text === '') return false;
+    const subStep = /(\bfinished\s+\w+ing\b|\bdone\s+\w+ing\b|完成了[^，。\n]{1,20}的|读完了|看完了|跑完了|检查完了)/i.test(text);
+    if (!subStep) return false;
+    const upcoming = /(\bnow i\b|\bthen i\b|\bnext i\b|\bso i\b|接下来|下一步|然后|还需|仍要|\bwill\b|'ll|\bneed to\b|\bhave to\b)/i.test(text);
+    return upcoming;
+}
+
+/**
  * 允许干预的完成原因。
  *
  * 这两者是 `agent-loop` 判定 `turnEnds.kind === 'completed'` 的来源：
@@ -64,17 +203,46 @@ export function readAssistantRecord(event, patterns = {}) {
     const message = data.message;
     const blocks = Array.isArray(message?.content) ? message.content : [];
     const text = readAssistantText(event);
-    const promisePattern = patterns.promisePattern ?? DEFAULT_PROMISE_PATTERN;
-    const donePattern = patterns.donePattern ?? DEFAULT_DONE_PATTERN;
+    // 判定只看末段（且已剥掉代码块）：承诺句总在结尾，远处噪声与代码样例
+    // 不该影响结论。见 tailForVerdict 的对比说明。
+    const tail = tailForVerdict(text);
+    const promisePattern = unionPattern(DEFAULT_PROMISE_PATTERN, patterns.promisePattern, patterns.extraPromisePattern);
+    const donePattern = unionPattern(DEFAULT_DONE_PATTERN, patterns.donePattern, patterns.extraDonePattern);
     return {
         turn: data.turn,
         step: data.step,
         hasToolCall: blocks.some((block) => block?.type === 'tool-call'),
-        hasText: text.trim() !== '',
+        hasText: tail.trim() !== '',
         finish: readFinishKind(data.stream),
-        hasPromise: matches(promisePattern, text),
-        hasDoneClaim: matches(donePattern, text),
+        hasPromise: matches(promisePattern, tail),
+        hasDoneClaim: matches(donePattern, tail),
+        // 下面两条是 v0.2.1 新增判据，专门消掉实测的误判与漏判。
+        negated: isNegatedOrCourtesy(tail),
+        partial: isPartialCompletion(tail),
+        subStep: isSubStepCompletion(tail),
     };
+}
+
+/**
+ * 组合默认词表、整体替换与增补。
+ *
+ * 语义分三档，由具体到宽泛：
+ *   - `promisePattern` 给了就**整体替换**（用户要自己说了算）；
+ *   - `extraPromisePattern` 是**增补**，在默认之上并集（多语言用户的常用姿势）；
+ *   - 都不给就用默认。
+ * 旧实现只有整体替换，导致加一个日语词要复述整个中英表，漏词就退化那种语言。
+ * @param fallback - 内置默认词表。
+ * @param override - 整体替换用的正则（可选）。
+ * @param extra - 增补用的正则（可选）。
+ * @returns 最终使用的正则。
+ */
+export function unionPattern(fallback, override, extra) {
+    if (override instanceof RegExp) return override;
+    if (extra instanceof RegExp) {
+        // `source` 拼接后统一加 i 标志；两个来源各自可能带标志，取并集语义即可。
+        return new RegExp(`${fallback.source}|${extra.source}`, 'i');
+    }
+    return fallback;
 }
 
 /**
@@ -123,6 +291,21 @@ export function decideResume(input) {
     if (!record.hasText) return { resume: false, why: 'empty-text' };
     // v1.0.1 真值表：无 tool call 时，只有「有承诺且无完成宣告」才干预。
     if (!record.hasPromise) return { resume: false, why: 'no-promise' };
+    // 否定 / 收尾客套：「我不会再去…」「Let me know if…」不是未兑现的承诺。
+    if (record.negated) return { resume: false, why: 'negated-or-courtesy' };
+    // 部分完成：「已完成前三个，第 4 个接下来处理」仍要继续干，不能被
+    // 完成词一票否决。这条必须排在 done-claimed 之前。
+    if (record.hasDoneClaim && record.partial) {
+        if (input.resumeCount >= input.maxResume) return { resume: false, why: 'max-resume-reached' };
+        return { resume: true, why: 'partial-completion-with-remainder' };
+    }
+    // 完成词 + 后续动作：完成的是子步骤，末句仍是承诺。
+    // 实测样本：`I finished reading config.js. Now I need to update it, so I
+    // will do that next.` 旧实现被 `finished` 一票否决而漏判。
+    if (record.hasDoneClaim && record.subStep) {
+        if (input.resumeCount >= input.maxResume) return { resume: false, why: 'max-resume-reached' };
+        return { resume: true, why: 'substep-completion-with-remainder' };
+    }
     if (record.hasDoneClaim) return { resume: false, why: 'done-claimed' };
     if (input.resumeCount >= input.maxResume) return { resume: false, why: 'max-resume-reached' };
     return { resume: true, why: 'promise-without-tool-call' };

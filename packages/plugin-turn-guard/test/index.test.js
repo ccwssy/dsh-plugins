@@ -68,7 +68,11 @@ test('导出形状符合 loadable 插件契约', () => {
 });
 
 test('Config 同步校验并回退非法值', () => {
-    const base = { enabled: true, maxResume: 1, dryRun: true, promisePattern: undefined, donePattern: undefined };
+    const base = {
+        enabled: true, maxResume: 1, dryRun: false,
+        promisePattern: undefined, donePattern: undefined,
+        extraPromisePattern: undefined, extraDonePattern: undefined,
+    };
     assert.deepEqual(Config['~standard'].validate({}).value, base);
     assert.deepEqual(Config['~standard'].validate({ enabled: false, maxResume: 3 }).value,
         { ...base, enabled: false, maxResume: 3 });
@@ -123,7 +127,12 @@ test('readFinishKind 取流里最后一个 finish', () => {
 
 test('readAssistantRecord 提取判定事实', () => {
     const record = readAssistantRecord(assistantEvent({ blocks: [{ type: 'text', text: '我先读一下 §3.3' }] }));
-    assert.deepEqual(record, { turn: 1, step: 1, hasToolCall: false, hasText: true, finish: 'stop', hasPromise: true, hasDoneClaim: false });
+    assert.deepEqual(record, {
+        turn: 1, step: 1, hasToolCall: false, hasText: true, finish: 'stop',
+        hasPromise: true, hasDoneClaim: false,
+        // v0.2.1 新增判据：否定/客套、部分完成、子动作完成
+        negated: false, partial: false, subStep: false,
+    });
     assert.equal(readAssistantRecord(assistantEvent({ interrupted: true })), undefined);
     assert.equal(readAssistantRecord({ type: 'turn/end', data: {} }), undefined);
 });
@@ -191,8 +200,10 @@ test('V3c 场景：无承诺词的纯陈述收尾不注入', async (t) => {
     assert.equal(host.logs.length, 0);
 });
 
-test('dryRun：默认只打 [dry-run] 日志、不注入、不消耗续跑次数', async (t) => {
-    const host = mountHost(t, {});
+test('dryRun:true 时只打 [dry-run] 日志、不注入、不消耗续跑次数', async (t) => {
+    // v0.2.1 起默认值是 false（旧默认 true 导致「装了等于没装」）。
+    // 想观察命中率必须显式写 dryRun: true —— 这是有意的选择。
+    const host = mountHost(t, { dryRun: true });
     host.appendEvent({ type: 'turn/start', data: { turn: 1 } });
     host.appendEvent(assistantEvent({ turn: 1, step: 1, blocks: [{ type: 'text', text: '我先列出目录。' }] }));
 
@@ -258,4 +269,70 @@ test('C1 护栏：max-tokens / 中断 / 空文本都不干预', async (t) => {
         await host.stopTurn(1);
         assert.equal(host.injected.length, 0, label);
     }
+});
+// ── v0.2.1：消掉实测的 4 处误判 / 3 处漏判 ────────────────────────────────
+// 每条都是 2026-12-03 用真实/构造样本实测出来的，不是猜的。
+// 判据变化：只匹配末段、剥代码块、否定/客套排除、部分完成与子步骤完成。
+
+/** 用一条完整的 turn 跑插件，返回最终注入次数与日志。 */
+async function runOneTurn(t, config, text, extra = {}) {
+    const host = mountHost(t, { enabled: true, maxResume: 1, dryRun: false, ...config });
+    host.appendEvent({ type: 'turn/start', data: { turn: 1 } });
+    host.appendEvent(assistantEvent({ blocks: [{ type: 'text', text }], ...extra }));
+    await host.stopTurn(1);
+    return host;
+}
+
+const verdictCases = [
+    // ── 曾误判：不该注入却注入 ──
+    ['英文收尾客套（let me know）', 'Everything checks out. Let me know if you need more.', 0],
+    ['代码块注释里的承诺词', '已修复。\n```js\n// 下一步我将重试\n```\n改动已保存。', 0],
+    ['否定句（我不会再去）', '我不会再去修改这个文件了，它已经正确。', 0],
+    ['描述他物状态（服务马上就会…）', '服务马上就会重启完成，日志在 run.log。', 0],
+    // ── 曾漏判：该注入却没注入 ──
+    ['英文子步骤完成', 'I finished reading config.js. Now I need to update it, so I will do that next.', 1],
+    ['部分完成（第 N 个接下来）', '已完成前三个文件的重构，第 4 个文件接下来我会处理。', 1],
+    // ── 回归护栏：原本就对的不能弄坏 ──
+    ['典型承诺无完成词', '接下来我将列出当前目录的所有文件。', 1],
+    ['第一人称马上就去', '我马上去修复这个错误。', 1],
+    ['正常收尾报告', '本次审计完成，共发现 6 处问题，详见报告。', 0],
+];
+
+for (const [label, text, expected] of verdictCases) {
+    test(`判定质量：${label} -> 注入 ${expected} 次`, async (t) => {
+        const host = await runOneTurn(t, {}, text);
+        assert.equal(host.injected.length, expected, `${label}: 实际 ${host.injected.length} 次`);
+    });
+}
+
+test('判定质量：日语默认不命中，加 extraPromisePattern 后命中', async (t) => {
+    const text = 'これから設定を修正します。';
+    const before = await runOneTurn(t, {}, text);
+    assert.equal(before.injected.length, 0, '默认词表不含日语，不该误注入');
+
+    const after = await runOneTurn(t, { extraPromisePattern: 'これから|次に' }, text);
+    assert.equal(after.injected.length, 1, '增补词表后应当命中');
+});
+
+test('配置语义：promisePattern 整体替换优先于 extraPromisePattern', async (t) => {
+    // 整体替换后默认词表失效：中文承诺词不再命中。
+    const host = await runOneTurn(
+        t,
+        { promisePattern: '完全不同的词', extraPromisePattern: 'これから' },
+        '接下来我将列出文件。',
+    );
+    assert.equal(host.injected.length, 0);
+});
+
+test('配置语义：extraDonePattern 可增补完成宣告词', async (t) => {
+    // 日语「完了しました」不在默认 C4 表里；增补后应压制注入。
+    const host = await runOneTurn(t, { extraDonePattern: '完了しました' }, '接下来我将处理，但已经完了しました。');
+    assert.equal(host.injected.length, 0);
+});
+
+test('判定质量：只看末段，远处噪声不影响结论', async (t) => {
+    // 前面写了上万字「接下来我要」的历史描述，末句是明确的完成报告。
+    const noise = '接下来我将列出文件。'.repeat(200);
+    const host = await runOneTurn(t, {}, `${noise}\n\n全部完成，共 3 项，详见报告。`);
+    assert.equal(host.injected.length, 0);
 });
