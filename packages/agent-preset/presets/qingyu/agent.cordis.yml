@@ -5,24 +5,45 @@
 # to be hand-copied into a profile patch. Every row it declares is a row the
 # HOST composition does not already own for this session.
 #
-# WHAT A PRESET INHERITS: the host composition (dsh-base plus whichever app
-# bundle the profile names) mounts the shell, the job controls, skills, goals,
-# plan mode, compaction, delegation, the todo list, the ask-user tool and the
-# web tools globally. Those are reachable in every session and cost nothing to
-# inherit.
+# WHAT A PRESET INHERITS, stated as the mechanism rather than as a roster: the
+# host composition (dsh-base plus whichever app bundle the profile names) is
+# what a session's tree is a FILTERED VIEW of. A row the host keeps live is
+# inherited and costs nothing to name here — naming it anyway opens a second
+# scope with its own instance, which is only worth doing when the preset wants
+# its own configuration on it.
 #
-# WHAT IT MUST DECLARE ITSELF: two things the Web bundle turns OFF at host scope
-# — `agent-instructions` and the filesystem family (`tool-fs` + `tool-fs-search`).
-# A preset IS the membership list of the session's tool/context tree; a row the
-# host disabled is simply absent unless the preset names it. Rows here are
-# ADDITIVE, so on a one-shot CLI profile (where the host row IS live) the extra
-# mount is a separate scope rather than a duplicate registration, and the host
-# half disables the instruction row in exactly that case (see lib/index.js).
-# This matches the official `ptc` preset, which declares both families too.
+# WHAT IT MUST DECLARE ITSELF: every row the profile's host layer DISABLES. The
+# Web bundle (`@deepseek-ai/dsh-web-app/cordis.patch.yml`) disables the whole
+# agent plane at host scope — the shell, the filesystem family, the job
+# controls, skills, goals, plan mode, compaction, delegation, the todo list, the
+# web tools, and `agent-instructions` — so that each session mounts a preset
+# instead. A preset IS the membership list of the session's tool/context tree:
+# a row the host disabled is simply ABSENT unless the preset names it, and no
+# amount of "the harness has that tool" reasoning puts it back.
+#
+# That is why the roster below names its tool rows explicitly instead of
+# assuming a global mount. An earlier revision of this comment claimed the
+# harness mounted the todo list, the ask-user tool and the web tools globally;
+# under the web profile that was false, and the session shipped with no
+# `todo_write` and no `web_fetch` at all. The rows are additive — on a one-shot
+# CLI profile (where the host row IS live) each extra mount is a separate scope
+# rather than a duplicate registration, and the host half disables the
+# instruction row in exactly that case (see lib/index.js). This matches the
+# official `ptc` preset, which declares the same families.
+#
+# WHAT IS STILL DELIBERATELY NOT DECLARED, and why: `time-context`,
+# `tool-schedule`, `tool-ask-user`, `present`, `tool-office`, `workflow-ptc` and
+# `tool-workflow`. `time-context` (a time-of-day prompt section) and
+# `tool-schedule` (the reminder tool) are the two the Web bundle never disables
+# because the host plane holds no row for them in the first place — they are
+# preset-only rows, so naming them here would ADD a capability rather than
+# restore one. The rest are deliberately out of scope: the persona asks for no
+# artifact rendering, no Office documents, no user-question prompts and no
+# parallel workflow engine. See README "What it deliberately does not do".
 #
 # WHAT THIS PRESET ADDS, and nothing else:
 #   1. the persona — the whole system prompt (see prompt.mjs)
-#   2. the instruction loader and the filesystem tools the Web bundle disables
+#   2. the instruction loader plus every tool family the Web bundle disables
 #   3. the executor row that decides the wire presentation
 #   4. the prompt narrow-er and the per-session paging it drives
 #
@@ -175,6 +196,150 @@
         provider: fork
         toolName: subagent_fork
 
+# ── background jobs ─────────────────────────────────────────────────────────
+
+# DECLARED HERE for the same reason as every row above: the Web bundle disables
+# the host `tool-jobs` row at host scope. The job REGISTRY stays in the host
+# plane (its producers live outside any realm this file could open, and it is
+# keyed by owning agent), so this row mounts only the model-facing controls —
+# `job_output` / `job_kill` / `job_wait` — over that one host instance.
+#
+# Without it a `bash` call that returns a background handle is a dead end: the
+# command keeps running and the session has no way to read or stop it.
+#
+# NO `config` HERE, and that is deliberate — but read the consequence before
+# changing it. This row carries the same (empty) config as the official `ptc`
+# row, because `maxConsecutiveWakes` is a deployment policy, not a preset one.
+#
+# The consequence is real and worth knowing: a profile patch that sets
+# `maxConsecutiveWakes` on the HOST `tool-jobs` row has that value dropped,
+# because the Web bundle disables that row and a disabled row's config never
+# reaches the plugin. The session then mounts this row with NO wake cap.
+#
+# `applyPresetOverrides` (lib/index.js) exposes no key for this row, so the
+# preset deliberately does not invent a deployment knob most installs do not
+# need. A deployment that requires the cap adds it by editing this row in its
+# own fork, or by asking for a config key — do not hard-code one here.
+- id: tool-jobs
+  name: '@deepseek-ai/dsh-tool-jobs'
+
+# ── skills ──────────────────────────────────────────────────────────────────
+
+# Both disabled at host scope by the Web bundle, and the split matters: the
+# skill REGISTRY (`skill`) stays in the host plane and keeps whatever the
+# deployment registered globally, while local discovery and the model-facing
+# loader move behind the preset. A preset that names neither ships a session
+# with no skill catalog at all — the `skills` service would be there, empty.
+#
+# No `config` on either row, matching the official `ptc` preset. The skill
+# search roots therefore come from the loader's own defaults (`$DSH_HOME`,
+# the agents home, and the project roots under the session cwd); this package
+# bundles no `skills/` directory of its own, so there is nothing to point at.
+- id: skill-filesystem
+  name: '@deepseek-ai/dsh-skill-filesystem'
+
+- id: tool-skill
+  name: '@deepseek-ai/dsh-tool-skill'
+
+# ── goals ───────────────────────────────────────────────────────────────────
+
+# The goal SERVICE and its round driver stay in the host plane (the browser
+# serves the goal domain over Remote and resolves `goals` there). What a preset
+# owns is the domain's two consumers: the human `/goal` command and the
+# model-facing goal tool. Both are disabled at host scope by the Web bundle.
+- id: command-goal
+  name: '@deepseek-ai/dsh-command-goal'
+
+- id: tool-goal
+  name: '@deepseek-ai/dsh-tool-goal'
+
+# ── plan mode ───────────────────────────────────────────────────────────────
+
+# Declared as a GROUP with an `isolate` realm because `dsh-plan-mode` is a
+# Cordis Service (`ctx.planMode`): a provider outside a realm publishes into the
+# ROOT store, which the preset registry rejects outright ("Preset services
+# require isolate realms"), and plan state is per-agent by nature, so a private
+# realm is the correct lifetime rather than a workaround.
+#
+# The `section` text is NOT optional. `prompt.mjs` keeps the `plan:policy`
+# section in this preset's otherwise one-line prompt, and that section is the
+# only thing enforcing plan mode — a row mounted without its policy would leave
+# the mode switching state while the model sees no rules for it. The text is the
+# official `ptc` preset's, verbatim.
+- id: planning
+  name: cordis:group
+  group: true
+  isolate:
+    planMode: true
+  config:
+    - id: plan-mode
+      name: '@deepseek-ai/dsh-plan-mode'
+      config:
+        section: |
+          You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
+
+          Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
+
+          The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+
+          Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
+
+          Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
+
+          When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
+
+# ── compaction ──────────────────────────────────────────────────────────────
+
+# Grouped and isolated like the official presets, and for the same reason:
+# `compaction-basic` IS the `compaction` service, and `tool-result-pruner` IS
+# the `toolResultPruner` service, so both must sit inside a realm. `tokenMeter`
+# is deliberately NOT in this realm — the meter stays in the host plane and
+# these rows resolve that one instance, because it owns the context-meter
+# projection units the browser reads for every session.
+#
+# All three are disabled at host scope by the Web bundle. A long session with no
+# compaction row has no way to reduce its own context, which for this preset's
+# long-session design is not a cosmetic gap.
+- id: compaction
+  name: cordis:group
+  group: true
+  isolate:
+    compaction: true
+    toolResultPruner: true
+  config:
+    - id: compaction-basic
+      name: '@deepseek-ai/dsh-compaction-basic'
+
+    - id: command-compact
+      name: '@deepseek-ai/dsh-command-compact'
+
+    - id: tool-result-pruner
+      name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+      config:
+        thresholdChars: 8192
+        headChars: 4096
+        tailChars: 1024
+
+# ── todo list and web tools ─────────────────────────────────────────────────
+
+# The two the user noticed missing first: `todo_write` and `web_fetch` /
+# `web_search`. Both are disabled at host scope by the Web bundle, so a preset
+# that does not name them ships a session that cannot list its own plan of work
+# and cannot reach the network through a native tool.
+#
+# The `web` service and its search provider stay in the host plane; only the
+# model-facing tool is per-session.
+- id: tool-todo
+  name: '@deepseek-ai/dsh-tool-todo'
+  config:
+    allowParallelInProgress: true
+
+- id: tool-web
+  name: '@deepseek-ai/dsh-tool-web'
+  config:
+    fetch: true
+    searchTimeoutMs: 60000
+
 # ── the wire ────────────────────────────────────────────────────────────────
 
 # The executor IS the presentation. A mounted PTC executor collapses the wire to
@@ -227,15 +392,113 @@
     maxBytes: 65536
 
 # ── session surface ─────────────────────────────────────────────────────────
-
+#
 # Per-session tool restriction for high-fan-out families, plus the
-# `tool_activate` handle that loads one back. The pattern list mirrors the one
-# `dsh-liangshen` ships: the MCP bridge plus the plugin families this deployment
-# fans out on. A pattern whose family is not mounted simply matches nothing, so
-# naming one is inert rather than harmful. Configure `pagedToolPatterns: []` to
-# turn paging off entirely.
+# `tool_activate` handle that loads one back.
+#
+# TWO KEYS, AND THE SPLIT IS LOAD-BEARING — do not merge them:
+#
+#   `pagedToolPatterns`   the DEPLOYMENT families (the MCP bridge plus the
+#                         plugin families a given install fans out on). A
+#                         profile is expected to overwrite this list with its
+#                         own, and the host half does exactly that: a profile
+#                         value REPLACES the list declared here
+#                         (`applyPresetOverrides` in lib/index.js). A pattern
+#                         whose family is not mounted matches nothing, so
+#                         naming one is inert rather than harmful.
+#
+#   `foldedToolPatterns`  THIS PRESET's cost fold. No profile key writes it, so
+#                         a deployment that overwrites `pagedToolPatterns` with
+#                         its own families — which is what this machine's web
+#                         profile does — cannot silently un-fold it. This is
+#                         the key to edit when the measurement changes.
+#
+# The effective page is the UNION of the two, computed in `paging.mjs`.
+#
+# WHY FOLD AT ALL: a tool definition is paid on EVERY request of every session,
+# while the tool itself is called rarely or never, and the ratio is wildly
+# uneven. Measured on this deployment's own archive — 170 `qingyu` sessions,
+# raw output in `runs/prefixslim/outputs/a3-before.json` (`tok/def` is
+# `ceil(len(JSON)/4)`, the token-meter density; "sessions" is the share of
+# sessions that called the tool at least once):
+#
+#     tool                   tok/def   sessions using it
+#     subagent                   539   0.0%   ← 见下方「为什么它不折」
+#     subagent_fork              438   0.0%   ← 同上
+#     sidebar_open               324   0.6%
+#     a2a_call                   221   5.3%
+#     list_agents                202   1.2%
+#     create_worktree            179   0.0%
+#     list_subagent_models       148   0.0%
+#     wait_agent                 122   0.0%
+#     send_message               120   0.0%
+#     read_image                 101   0.0%
+#     working_directory           93   3.5%
+#
+# WHY `subagent` / `subagent_fork` ARE NOT FOLDED even though they measure 0%:
+# the 0% is an artifact of the sample, not of the tools. Until 0.4.2 this preset
+# shipped NO `delegation` row at all, so the tool did not exist in those
+# sessions and could not be called — a tool that is absent cannot have a usage
+# rate. It is also a capability the user asked for by name ("没有子代理，改个功能
+# 要1个小时"). They are the ENTRY POINTS to delegation; the orchestration tools
+# beside them (`list_agents` / `send_message` / `wait_agent` /
+# `list_subagent_models`) are what SUPPORTS a delegation, so those stay folded.
+#
+# The exclusion is enforced in code, not merely by leaving them out of this
+# list: `DEFAULT_NEVER_FOLD_TOOL_PATTERNS` in `paging.mjs` makes a pattern that
+# names either tool INERT, so a later fold re-run cannot re-page them. Do not
+# "simplify" that back into a shorter config list — the protection exists
+# precisely because this list is expected to be re-measured.
+#
+# Those nine folded tools cost ~1,510 tokens of definition on every single
+# request. Folding is not deleting: `tool_activate` puts a namespace back on the
+# wire, and the activation is replayed from the durable session log, so a resume
+# or a compaction lifts exactly the same page.
+#
+# Namespaces are the activation granularity, so unrelated tools share one key
+# rather than each becoming a one-tool namespace:
+#   agents  the delegation ORCHESTRATION family — one activation, four tools
+#   a2a     the peer channel, kept separate because a deployment may lean on it
+#   misc    UI / workspace / vision leftovers, all zero-to-low frequency
+#
+# THE RULE THAT DECIDES MEMBERSHIP, so this list is reproducible rather than
+# taste: a tool is folded only when its definition costs >= 90 tokens AND fewer
+# than 10% of sessions call it AND it is not one of `bash` / `read` / `write` /
+# `edit` / `grep` / `glob`. Those six ARE the work loop; paging them would add
+# an activation to the common path and buy back nothing, because a session that
+# never touches a shell or a file is not a session this preset is for.
+#
+# The rule is necessary but not sufficient — it must not be applied to a tool
+# whose measured usage is unrepresentative (see the delegation note above). That
+# is why the never-fold list exists beside it.
+#
+# `tool_activate` is exempt for the opposite reason: it is the way OUT of the
+# page. Folding the handle that lifts a page leaves no reachable path back.
+#
+# Configure `pagedToolPatterns: []` to turn paging off entirely: the host half
+# disables this row then, so no dangling activation tool is registered.
 - id: paging
   name: ./paging.mjs
   config:
+    # Deployment families. A profile's own list replaces this one — that is the
+    # documented contract, and it is why the fold lives in the key below.
     pagedToolPatterns: ['mcp__*', 'browser_*', 'task_board_*', 'team_*', 'squad*', 'ui_*', 'ssh_*']
+    # This preset's cost fold. One activation per namespace.
+    foldedToolPatterns:
+      - 'agents@list_agents'
+      - 'agents@send_message'
+      - 'agents@wait_agent'
+      - 'agents@list_subagent_models'
+      - 'a2a@a2a_call'
+      - 'misc@sidebar_open'
+      - 'misc@create_worktree'
+      - 'misc@read_image'
+      - 'misc@working_directory'
+    # Never folded, whatever the lists above say. These two are also in
+    # `DEFAULT_NEVER_FOLD_TOOL_PATTERNS`; writing them here is the explicit,
+    # readable half of the same protection, and a deployment can ADD entries
+    # here — it cannot remove the two above.
+    neverFoldToolPatterns:
+      - 'subagent'
+      - 'subagent_fork'
     maxActiveNamespaces: 3
