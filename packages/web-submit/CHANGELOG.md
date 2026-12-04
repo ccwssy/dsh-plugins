@@ -3,6 +3,38 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.7.0
+
+**破坏性变更：删掉 gateway 通道，只保留 api；`health` 去掉两个字段。**
+
+### 为什么
+
+`pickTransport()` 原本在首次调用时择一：进程内 `typertGateway.invoke()`（gateway）或
+本进程 `/api` + 签名 Cookie（api），之后固定。gateway 那条路**失败不切换**——peer 一失效整条
+通道就死，且从进程外无法复现、无法自测，出问题时只能重启宿主。api 通道 401 能自愈、
+从外部完全可复现（实测：拿启动令牌换 cookie 后 `POST /api/session/cancel` 可中止跑飞的会话）。
+
+这是无人值守的派工链路，**确定性与可观测性优先于一次 loopback 往返的延迟**，所以删 gateway。
+
+### 改动
+
+| 动作 | 内容 |
+|---|---|
+| 删除 | `index.js` 的 `gatewayCall()`、`gatewayService()`、`connectionService()`、`gatewayReady()`、`pickTransport()`、`splitRemote()`，以及 `transport` 的选择分支。`rpc()` 的端点拼写 / `args` 信封 / 参数名逐层自适配**原样保留** |
+| 废弃 | `Config.transport` 字段**保留但被忽略**：接受任意字符串（不校验取值），行为恒为 api。读到非 `api` 的非空值时打一条 warn `transport "<value>" is ignored — this plugin only speaks api since 0.7.0`，**同一进程只打一次**。`DSH_WEB_SUBMIT_TRANSPORT` 环境变量同样接受但忽略，触发同一条 warn |
+| 保留字段的理由 | 已有部署的 profile 里可能写着 `transport: gateway` / `auto`，直接删字段有让老配置在 schemastery 校验期报错的风险 |
+| `health` | `transport` 恒为 `"api"`；**删除** `transportPreference` 与 `gatewayReady` 两个字段；其余字段不变 |
+| 修 bug | `health.credential` 之前报的是「当前是否持有 cookie」——401 重换时会被清空、旧版 `/api` 开放时永远没有 cookie，于是**刚成功提交过任务的进程仍报 `pending`**。改为按「本进程是否**曾经**换取成功」的latch 判定：换到即翻 `session-cookie` 并保持到进程结束，只有从未成功过才是 `pending` |
+| Client | **删除**「设置 → 通用设置 → headless 通道」整行（`settings.general.item` 的 `headless-transport`）。只剩一档还能点的选择器点了也不会改变行为，比没有更糟。侧边栏「重启 DSH」按钮保留 |
+
+### 调用方要改什么
+
+- 读 `health` 判断通道的代码：`transport` 现在恒为 `"api"`，`transportPreference` /
+  `gatewayReady` 已不存在——读它们会拿到 `undefined`。
+- 配了 `transport: gateway` 的 profile：**不用改也能启动**，但会看到一条 warn，且实际走 api。
+  建议从 profile 里删掉该键，warn 即消失。
+- 设置页的「headless 通道」行没了，重启入口只剩侧边栏底部。
+
 ## v0.6.11
 
 **退役自研 shim（P4 收尾）—— 插件本身能力零变化。**

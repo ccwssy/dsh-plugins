@@ -1,12 +1,10 @@
 /**
  * dsh-web-submit — Client 半（Web）
  *
- * 在「设置 → 通用设置」注册「headless 通道」行：auto / gateway / api。
- * 取值写 profile 条目 config 的 volatile 字段 `transport`，host 侧每次现读，
- * 因此同一进程内下一份 pickTransport() 即可看到新值。
- *
- * 注意：通道一经择一即固定（create/prompt 换通道重放会让任务跑两次），
- * 所以已经提交过任务的进程仍需重启 dsh web 才真正切换；卡片把这一点写在副标题里。
+ * 0.7.0 起插件只走 api 通道（进程内 `/api` + 由启动令牌换来的签名 Cookie），
+ * 所以「设置 → 通用设置」里不再有「headless 通道」选择行。原因是那一行存在
+ * 的唯一意义就是三档择一：只剩一档还能点，用户点了也不会改变任何行为，比没有
+ * 这一行更糟。重启动作本身仍然需要，已由侧边栏底部的「重启 DSH」按钮承担。
  *
  * 约束：本文件是宿主直接装载的零构建产物（window.__ModuleLoader__.load），只
  * require 平台表内的 'react'；不 require 任何 Harness Client 包，控件按插件
@@ -17,67 +15,15 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useRef, useState, useSyncExternalStore } = React
+    const { useEffect, useRef, useState } = React
 
-    /** 设置命名空间 = 本插件在 profile 里的条目 id。 */
-    const NAMESPACE = 'dsh-web-submit'
-    /** 承载通道选择的 volatile 字段名。 */
-    const FIELD = 'transport'
-    /** 本插件设置行文案的 locale 命名空间。 */
-    const LOCALE_NS = 'settings.headless-transport'
     const STYLE_ID = 'dsh-web-submit-settings-css'
-    const MENU_GAP = 4
-    const VIEWPORT_MARGIN = 12
 
-    /** 档位表。id 序列必须与 host 侧 Config.transport 的取值一致（auto/gateway/api）。 */
-    const TRANSPORT_OPTIONS = Object.freeze([
-      Object.freeze({ id: 'auto', label: '自动（gateway 优先）' }),
-      Object.freeze({ id: 'gateway', label: 'gateway（进程内直调）' }),
-      Object.freeze({ id: 'api', label: 'api（HTTP + 签名 Cookie）' }),
-    ])
-    const DEFAULT_ID = TRANSPORT_OPTIONS[0].id
-
-    /** zh 是键集真源，en 必须同键集。 */
-    const DICT = {
-      zh: {
-        'transport.title': 'headless 通道',
-        'transport.hint': '首次提交时择一并固定；改完需重启 dsh web 才真正切换',
-        'transport.saveFailed': '保存失败，请重试',
-      },
-      en: {
-        'transport.title': 'Headless transport',
-        'transport.hint': 'Chosen once at the first submission; restart dsh web to switch',
-        'transport.saveFailed': 'Save failed, retry',
-      },
-    }
-    /** locale 服务缺失时的回退标题。 */
-    const FALLBACK_TITLE = DICT.zh['transport.title']
-    const FALLBACK_HINT = DICT.zh['transport.hint']
-    const FALLBACK_FAILED = DICT.zh['transport.saveFailed']
     /** 桌面版（Windows 壳）整壳重启后的提示：端口随机，旧页面无法自行回来。 */
     const DESKTOP_RESTART_NOTE = '桌面版正在重启，端口会变；请等桌面窗口重开后重新打开页面'
 
-    /** 复刻相邻设置行的样式（只保留 --dsw-alias-* token）。 */
+    /** 复刻相邻控件的样式（只保留 --dsw-alias-* token）。 */
     const CSS = [
-      '.dws-row{border-bottom:.5px solid var(--dsw-alias-border-l2);align-items:center;gap:8px;padding:16px 0;display:flex}',
-      '.dws-rowText{flex-direction:column;flex:1;gap:4px;min-width:0;padding-right:48px;display:flex}',
-      '.dws-title{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:400;line-height:22px}',
-      '.dws-hint{color:var(--dsw-alias-label-primary);opacity:.6;font-size:12px;line-height:18px}',
-      '.dws-control{position:relative;display:flex;align-items:center;gap:8px}',
-      '.dws-selector{border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);height:36px;font:inherit;color:var(--dsw-alias-label-primary);cursor:pointer;border:none;align-items:center;gap:12px;padding:0 14px;font-size:14px;line-height:22px;display:inline-flex}',
-      '.dws-selector:hover{background:var(--dsw-alias-interactive-bg-hover)}',
-      '.dws-selector:disabled{cursor:default;opacity:.5}',
-      '.dws-chevron{flex:none}',
-      '.dws-menu{position:fixed;z-index:1000;min-width:200px;padding:4px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);box-shadow:0 6px 20px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:2px}',
-      '.dws-item{display:flex;align-items:center;justify-content:space-between;gap:12px;height:32px;padding:0 10px;border:none;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:22px;text-align:left;cursor:pointer}',
-      '.dws-item:hover{background:var(--dsw-alias-interactive-bg-hover)}',
-      '.dws-item:disabled{cursor:default;opacity:.5}',
-      '.dws-item:focus-visible{outline:2px solid var(--dsw-alias-text-accent);outline-offset:-2px}',
-      '.dws-item[aria-checked="true"]{font-weight:500}',
-      '.dws-restart{border-radius:var(--dsw-radius-md);background:transparent;border:.5px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);height:36px;padding:0 12px;font:inherit;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}',
-      '.dws-restart:hover{background:var(--dsw-alias-interactive-bg-hover)}',
-      '.dws-restart:disabled{cursor:default;opacity:.5}',
-      '.dws-restart[data-arming="true"]{border-color:var(--dsw-alias-text-accent);color:var(--dsw-alias-text-accent)}',
       // ── 侧边栏底部「重启 DSH」按钮（参考 dsh-web-restart 的 UX）──
       '.dws-rb{flex:none;align-items:center;width:100%;height:49px;color:var(--dsw-alias-label-primary);cursor:pointer;background:transparent;border:none;border-radius:12px;gap:8px;padding:0 8px 0 6px;font-family:inherit;font-size:14px;display:inline-flex;overflow:hidden;position:relative}',
       '.dws-rb:hover{background:var(--dsw-alias-bg-layer-2)}',
@@ -94,27 +40,6 @@ window.__ModuleLoader__.load({
       '.dws-rb--rail .dws-dot{position:absolute;top:2px;right:2px;width:7px;height:7px}',
       '.dws-rb__status{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:16px;white-space:nowrap}',
     ].join('')
-
-    const CHEVRON_D = 'M4 6L7.29289 9.29289C7.68342 9.68342 8.31658 9.68342 8.70711 9.29289L12 6'
-    const CHECK_D = 'M2.25 8.5L5.49732 11.7473C5.90519 12.1552 6.57263 12.1344 6.95426 11.7018L13.75 4'
-
-    /** 语言行的 chevron 图标（path 取自宿主 primitives，避免跨包 require）。 */
-    function chevron() {
-      return h(
-        'svg',
-        { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', strokeWidth: 1, 'aria-hidden': true, className: 'dws-chevron' },
-        h('path', { d: CHEVRON_D, stroke: 'currentColor' }),
-      )
-    }
-
-    /** 选中项勾标。 */
-    function check() {
-      return h(
-        'svg',
-        { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', strokeWidth: 1, 'aria-hidden': true },
-        h('path', { d: CHECK_D, stroke: 'currentColor' }),
-      )
-    }
 
     /** 注入行样式（幂等：同一标签只插一次）。 */
     function ensureStyles() {
@@ -168,265 +93,6 @@ window.__ModuleLoader__.load({
       } catch {
         return { error: '重启请求发送失败', mode: null, portMayChange: false, scheduled: false }
       }
-    }
-
-    /**
-     * 取生效档位：宿主文档里的值经 trim/小写归一后必须落在档位表内，否则（未设置/非法）
-     * 回退默认档——归一规则与 host 侧 transportPreference() 一致，两侧取值才不会分叉。
-     * @param snapshot - configForms 快照。
-     */
-    function pickId(snapshot) {
-      const value = snapshot !== undefined && snapshot !== null ? snapshot.value : undefined
-      const raw = value !== null && typeof value === 'object' ? value[FIELD] : undefined
-      const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : raw
-      return TRANSPORT_OPTIONS.some((option) => option.id === normalized) ? normalized : DEFAULT_ID
-    }
-
-    /**
-     * 渲染「headless 通道」行。
-     * @param props - slot props（含 locale 绑定后的 t）与闭包传入的 form。
-     */
-    function TransportRow({ form, t }) {
-      const subscribe = useCallback((onChange) => form.subscribe(onChange), [form])
-      const getSnapshot = useCallback(() => form.getSnapshot(), [form])
-      const snapshot = useSyncExternalStore(subscribe, getSnapshot)
-
-      const [open, setOpen] = useState(false)
-      const [pending, setPending] = useState(false)
-      const [failed, setFailed] = useState(false)
-      const [position, setPosition] = useState(null)
-      /** 重启按钮状态：idle → arming（4 秒内再点才执行）→ running → 页面自动刷新。 */
-      const [restart, setRestart] = useState('idle')
-      const [restartNote, setRestartNote] = useState('')
-      const armTimer = useRef(null)
-      const controlRef = useRef(null)
-      const triggerRef = useRef(null)
-      const menuRef = useRef(null)
-
-      const activeId = pickId(snapshot)
-      const activeLabel = (TRANSPORT_OPTIONS.find((option) => option.id === activeId) ?? TRANSPORT_OPTIONS[0]).label
-      const writable = snapshot !== undefined && snapshot !== null && snapshot.writable === true
-      const disabled = pending || !writable
-      const title = typeof t === 'function' ? t('transport.title') : FALLBACK_TITLE
-      const hint = typeof t === 'function' ? t('transport.hint') : FALLBACK_HINT
-      const failedText = typeof t === 'function' ? t('transport.saveFailed') : FALLBACK_FAILED
-      const restartLabel = restart === 'arming' ? '确认重启？' : restart === 'running' ? '重启中…' : '重启 dsh web'
-
-      // 卸载时清掉武装计时器，避免组件销毁后仍 setState。
-      useEffect(() => () => {
-        if (armTimer.current !== null) clearTimeout(armTimer.current)
-      }, [])
-
-      // 打开时按触发器位置定位：fixed + 视口夹取，避免设置内容栏裁剪；打开期间随窗口
-      // 缩放与任意滚动容器的滚动（capture 捕获）重算，菜单始终贴住触发器。贴底放不下
-      // 且上方放得下时向上展开，避免菜单溢出视口下缘。
-      useEffect(() => {
-        if (!open) {
-          setPosition(null)
-          return undefined
-        }
-        const update = () => {
-          const rect = triggerRef.current?.getBoundingClientRect()
-          if (rect === undefined) return
-          const menuHeight = menuRef.current?.offsetHeight || 160
-          const right = Math.max(VIEWPORT_MARGIN, Math.round(window.innerWidth - rect.right))
-          const flipUp =
-            rect.bottom + MENU_GAP + menuHeight > window.innerHeight - VIEWPORT_MARGIN &&
-            rect.top - MENU_GAP - menuHeight >= VIEWPORT_MARGIN
-          setPosition(
-            flipUp
-              ? { right, bottom: Math.round(window.innerHeight - rect.top + MENU_GAP) }
-              : { right, top: Math.round(rect.bottom + MENU_GAP) },
-          )
-        }
-        update()
-        window.addEventListener('resize', update)
-        window.addEventListener('scroll', update, true)
-        return () => {
-          window.removeEventListener('resize', update)
-          window.removeEventListener('scroll', update, true)
-        }
-      }, [open])
-
-      // 打开即聚焦选中项；点击外部或 Escape 关闭（键盘可达性按菜单按钮惯例）。
-      useEffect(() => {
-        if (!open) return undefined
-        const node = menuRef.current
-        const active = node?.querySelector('[aria-checked="true"]')
-        if (active !== null && active !== undefined) active.focus()
-        const onPointerDown = (event) => {
-          if (controlRef.current?.contains(event.target)) return
-          setOpen(false)
-        }
-        const onKeyDown = (event) => {
-          if (event.key === 'Escape') setOpen(false)
-        }
-        document.addEventListener('mousedown', onPointerDown, true)
-        document.addEventListener('keydown', onKeyDown)
-        return () => {
-          document.removeEventListener('mousedown', onPointerDown, true)
-          document.removeEventListener('keydown', onKeyDown)
-        }
-      }, [open])
-
-      /** 菜单内上下键与 Home/End 在项之间移动焦点。 */
-      const onMenuKeyDown = (event) => {
-        const buttons = Array.from(menuRef.current?.querySelectorAll('button') ?? [])
-        if (buttons.length === 0) return
-        const index = buttons.indexOf(document.activeElement)
-        const next =
-          event.key === 'ArrowDown'
-            ? (index + 1) % buttons.length
-            : event.key === 'ArrowUp'
-              ? (index - 1 + buttons.length) % buttons.length
-              : event.key === 'Home'
-                ? 0
-                : event.key === 'End'
-                  ? buttons.length - 1
-                  : -1
-        if (next === -1) return
-        event.preventDefault()
-        buttons[next].focus()
-      }
-
-      /** 提交选择：写 volatile 字段；返回值非 true 时回读快照确认，确实未落盘才提示重试。 */
-      const select = async (id) => {
-        triggerRef.current?.focus()
-        setOpen(false)
-        if (id === activeId || disabled) return
-        setPending(true)
-        setFailed(false)
-        try {
-          const accepted = await form.set(FIELD, id)
-          if (accepted !== true && pickId(form.getSnapshot()) !== id) setFailed(true)
-        } catch {
-          setFailed(true)
-        } finally {
-          setPending(false)
-        }
-      }
-
-      /**
-       * 手动重启 dsh web：第一下只武装，4 秒内第二下才执行（防误触）。
-       * host 侧会先确认「有托管方（systemd / 桌面壳）」和「没有任务在跑」，任一不满足就拒绝。
-       */
-      const requestRestart = async () => {
-        if (restart === 'running') return
-        if (restart !== 'arming') {
-          setRestart('arming')
-          setRestartNote('')
-          armTimer.current = setTimeout(() => setRestart('idle'), 4000)
-          return
-        }
-        if (armTimer.current !== null) clearTimeout(armTimer.current)
-        setRestart('running')
-        setRestartNote('')
-        const outcome = await postRestart()
-        if (outcome.error !== null) {
-          setRestart('failed')
-          setRestartNote(outcome.error)
-          return
-        }
-        if (!outcome.scheduled) {
-          setRestart('failed')
-          setRestartNote('重启未能启动（助手计划任务没排上），本进程没被动过；请查看 dsh 日志')
-          return
-        }
-        if (outcome.portMayChange) {
-          // 桌面版整壳重启、端口随机：旧页面的 health 探测必然失败，别去轮询。
-          setRestart('running')
-          setRestartNote(DESKTOP_RESTART_NOTE)
-          return
-        }
-        if (await waitForHealth()) window.location.reload()
-        else {
-          setRestart('failed')
-          setRestartNote('重启后 60 秒内没回来，请手动刷新页面')
-        }
-      }
-
-      const items = TRANSPORT_OPTIONS.map((option) =>
-        h(
-          'button',
-          {
-            key: option.id,
-            type: 'button',
-            role: 'menuitemradio',
-            'aria-checked': option.id === activeId,
-            className: 'dws-item',
-            disabled,
-            onClick: () => void select(option.id),
-          },
-          h('span', null, option.label),
-          option.id === activeId ? check() : null,
-        ),
-      )
-
-      return h(
-        'div',
-        { className: 'dws-row' },
-        h(
-          'div',
-          { className: 'dws-rowText' },
-          h('div', { className: 'dws-title' }, title),
-          h(
-            'div',
-            { className: 'dws-hint' },
-            restartNote !== '' ? restartNote : failed === true ? failedText : hint,
-          ),
-        ),
-        h(
-          'div',
-          { className: 'dws-control', ref: controlRef },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dws-restart',
-              'data-arming': restart === 'arming' ? 'true' : undefined,
-              disabled: pending || restart === 'running',
-              title: '由托管方重启（Linux: systemd / Windows: 桌面壳）；有任务在跑时会拒绝',
-              onClick: () => void requestRestart(),
-            },
-            restartLabel,
-          ),
-          h(
-            'button',
-            {
-              ref: triggerRef,
-              type: 'button',
-              className: 'dws-selector',
-              disabled,
-              'aria-haspopup': 'menu',
-              'aria-expanded': open,
-              onClick: () => setOpen((value) => !value),
-            },
-            activeLabel,
-            chevron(),
-          ),
-          open
-            ? h(
-                'div',
-                {
-                  ref: menuRef,
-                  className: 'dws-menu',
-                  role: 'menu',
-                  onKeyDown: onMenuKeyDown,
-                  style:
-                    position === null
-                      ? // 未定位的首帧用 opacity 隐藏（visibility:hidden 的元素不可聚焦，
-                        // 会让「打开即聚焦选中项」失效）；pointerEvents 挡住误触。
-                        { opacity: 0, pointerEvents: 'none', top: 0, right: VIEWPORT_MARGIN }
-                      : position.bottom === undefined
-                        ? { top: position.top, right: position.right }
-                        : // 向上展开：菜单底缘贴住触发器上缘。
-                          { bottom: position.bottom, right: position.right },
-                },
-                items,
-              )
-            : null,
-        ),
-      )
     }
 
     /** 重启图标（refresh-cw，path 取自参考实现 dsh-web-restart）。 */
@@ -568,9 +234,9 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'configForms'],
+      inject: ['slots'],
       /**
-       * 注册设置行与字典。
+       * 注册侧边栏重启按钮与样式。
        * @param ctx - client cordis 上下文。
        */
       apply(ctx) {
@@ -580,19 +246,12 @@ window.__ModuleLoader__.load({
             if (typeof document === 'undefined') return
             document.querySelector('style[data-plugin-css="' + STYLE_ID + '"]')?.remove()
           }
-        }, 'dsh-web-submit: settings row styles')
-        const form = ctx.configForms.get(NAMESPACE)
-        ctx.effect(() => ctx.locale.register(LOCALE_NS, DICT), 'dsh-web-submit: dictionary')
-        /** 组件身份在 apply 期固定（form 经闭包注入，避免每次渲染重挂）。 */
-        const Row = (props) => h(TransportRow, { ...props, form })
-        ctx.slots.inject('settings.general.item', () =>
-          ctx.slots.register(
-            { name: 'settings.general.item', id: 'headless-transport', order: 6, locale: LOCALE_NS },
-            Row,
-          ),
-        )
+        }, 'dsh-web-submit: sidebar styles')
         // 侧边栏底部：一键重启（UX 参考 1123762794/dsh-web-restart，重启动作走本插件的
         // /x/headless/restart + systemd，不依赖外部脚本）。
+        //
+        // 「设置 → 通用设置」不再有通道行：0.7.0 只走 api，单档选择器点了也不会
+        // 改变行为，留着就是死 UI。
         ctx.slots.inject('sidebar.footer.action', () =>
           ctx.slots.register(
             { name: 'sidebar.footer.action', id: 'headless-restart', order: -100, label: () => '重启 DSH' },
@@ -600,10 +259,8 @@ window.__ModuleLoader__.load({
           ),
         )
       },
-      /** 档位表的导出面：供单测锁定与 host 侧一致。 */
-      TRANSPORT_OPTIONS,
-      /** 纯逻辑导出面：供单测锁定归一规则与样式幂等。 */
-      _internals: { pickId, ensureStyles },
+      /** 纯逻辑导出面：供单测锁定样式幂等。 */
+      _internals: { ensureStyles },
     }
   },
 })
