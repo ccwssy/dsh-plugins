@@ -12,8 +12,7 @@
 
 ## 给调用方的最短说明(插件 / AI / 脚本)
 
-1. **任务要进 web 进程才在 UI 可见** —— 只有两条路:直接请求本插件的 HTTP 端点,或通过
-   [`examples/headless-shim.sh`](examples/headless-shim.sh) 包装的 `dsh headless "任务"`。
+1. **任务要进 web 进程才在 UI 可见** —— 唯一的路是直接请求本插件的 HTTP 端点。
 2. **裸 `dsh headless` 永远是独立进程**,UI 里看不到、没有侧栏与通知;**装了插件也不会改变这一点**
    —— 那个子命令由 dsh CLI 在插件加载之前就解析完了,插件无权介入。
 3. **无人值守必须带 `permission`**(或在插件配置里设 `defaultPermission`),否则遇到审批会挂起等人点;
@@ -149,9 +148,14 @@ Node `>=20`。插件自身的 npm 依赖只有
 
 ## 安装
 
-分两件事,别混:**插件**(必需,提供 HTTP 端点)和 **shim**(可选,让 `dsh headless` 用上这些端点)。
-`dsh plugin` 只装插件 —— 它不会、也无法顺带把任何东西注册成 `dsh` 命令
+只需装插件:它提供全部 HTTP 端点。
+`dsh plugin` 只装插件 —— 它不会、也无法把任何东西注册成 `dsh` 命令
 (`dsh plugin` 本质是把参数转发给 profile 目录里的 pnpm,没有 postinstall 钩子可挂,也不该改用户的 PATH)。
+
+> **v0.6.11 起不再提供命令行 shim。** 早先 `examples/` 下有一套把 `dsh headless "任务"`
+> 转成 `POST /x/headless` 的包装脚本(`.sh` / `.py` / `.go` 三实现 + 契约探针),已随
+> 自研 shim 整体退役 —— 官方 `dsh --profile headless --json` 已覆盖同等能力且支持取消。
+> 需要命令行形式时直接用官方 CLI,或照下面 A/B 两节的 HTTP 写法自己包一层。
 
 ### 1. 装插件(必需)
 
@@ -181,218 +185,9 @@ curl -s http://127.0.0.1:3080/x/headless/health
 # {"ok":true,"plugin":"dsh-web-submit","routePrefix":"/x","port":3080,"credential":"session-cookie"}
 ```
 
-### 2. 可选:装 shim(让 `dsh headless "任务"` 走插件)
-
-只装插件时,`dsh headless "任务"` 仍然启动独立进程:UI 不可见、侧栏没有、没有完成通知。
-如果调用方(人或 AI/脚本)希望**命令行形式不变**地拿到 web 进程内的行为,装 shim:
-
-```bash
-install -m 0755 examples/headless-shim.sh ~/.local/bin/dsh
-```
-
-shim 必须放在 PATH 中**先于**真实 dsh 的位置(`~/.local/bin` 通常已满足;`~/.npm-global/bin` 也在 PATH 时确认顺序):
-
-```bash
-type -a dsh
-# dsh 是 /home/you/.local/bin/dsh       ← shim,必须在最前
-# dsh 是 /home/you/.npm-global/bin/dsh  ← 真实 CLI
-```
-
-装好后 `dsh headless "任务"` 的语义变成:提交到 3080 的 web 进程 → 等 `turn/end` → 最终答案打到 stdout,
-`sessionId` 打到 stderr(便于排障与去 Web UI 里找)。
-
-| 输入 | shim 行为 |
-|---|---|
-| `dsh headless "任务"` / `dsh --profile headless "任务"` | 转 `POST /x/headless`,等 `turn/end` |
-| 从 stdin 读(`… \| dsh headless -`,或无参数 + 管道) | 同上,任务文本来自 stdin |
-| `dsh headless --json` / `--session-id` / `-h` / `--help` | 原样回退真实 CLI(插件无等价语义) |
-| 未知选项(如 `--foo`) | 原样回退真实 CLI(不猜调用方意图) |
-| 非 headless 子命令(`dsh web`、`dsh plugin …`) | 原样回退真实 CLI |
-| 插件不可用(health 非 200 / 提交失败) | stderr 告警后回退真实 CLI(独立进程);**已读到的任务会作为位置参数补回** |
-
-shim 额外识别的任务级选项(只在本脚本消费,不会传给真实 dsh):
-
-| 选项 | 作用 |
-|---|---|
-| `-C, --cwd <dir>` | 工作目录(也是沙箱写边界),默认 `$PWD` |
-| `--preset <name>` | agent 预设名,默认用 profile 默认预设 |
-| `--permission <name>` | 权限预设;无人值守给 `danger-full-access` |
-| `--provider <id>` `--model <id>` | 指定模型(必须成对出现) |
-| `--effort <level>` | `reasoningEffort`(`off`/`low`/`medium`/`high`/`max`,需 provider+model) |
-| `--timeout <seconds>` | 等待 `turn/end` 的上限,默认 3600 |
-| `--wait-done [seconds]` | 完工信封协议:等本会话 `*-done.json` 落盘再退出,默认 120 秒 |
-
-```bash
-dsh headless --permission danger-full-access -C /path/to/repo "跑测试并汇报结果"
-echo "只回复 OK" | dsh headless --permission danger-full-access   # 任务来自 stdin
-```
-
-### 完工信封协议(`--wait-done`)
-
-`turn/end` 只代表这一轮结束,不代表交付完成。要求「交付物 + 完工信封」的任务,
-真正的完工事实是 `done.json` 落盘 —— 而且长会话上 `status` 会整段拒绝
-(`session history cut ... exceeds ...`),事件流里根本没有 `turn/end`。
-
-带 `--wait-done` 时判完工改用信封:
-
-1. 每轮轮询**先扫** `DONE_DIR` 下的 `*-done.json`,按 `sessionId` 认领本会话的信封;
-   命中即退出 0(不等 `turn/end`)
-2. `turn/end` 且 `reason.kind=completed` 时继续等信封,直到命中或超过 `seconds`
-3. 超过 `seconds` 仍无信封 → 退出 **2**,stderr 报 `DONE-ENVELOPE-MISSING`
-
-信封的 `sessionId` 必须与提交返回的 sid 一致(实测两者相同;dsh 进程内可用环境变量
-`DSH_SESSION_ID` 取到真实值),不一致的视为别人的信封跳过。
-
-```bash
-export DONE_DIR=/path/to/repo/evidence    # 项目任务;不设则默认 ~/.dsh/completions
-dsh headless --permission danger-full-access -C /path/to/repo --wait-done \
-  "读 docs/<项目>-dsh-t<N>-prompt.md 并严格按其执行"
-```
-
-任务书里必须要求执行体把信封写到 `DONE_DIR` 下的 `<任务>-done.json`,否则客户端会空等到超时。
-
-注意:
-
-- 环境变量与原 CLI 对齐:`DSH_WEB_SUBMIT_URL`(默认 `http://127.0.0.1:3080`)、`DSH_HEADLESS_CWD`、
-  `DSH_HEADLESS_TIMEOUT`、`DSH_HEADLESS_CLI`(真实 dsh 路径;自动探测失败或出现自指时显式指定)、
-  `DONE_DIR`(完工信封目录,默认 `~/.dsh/completions`)。
-- **只影响交互/自动化 shell**。systemd 服务单元用绝对路径启动 `dsh`,不经过 shim —— 这是有意的设计。
-- 安装位置只建议 `~/.local/bin`,不要覆盖 `/usr/local/bin/dsh`(会影响所有用户以及别的东西的调用)。
-- 卸载:`rm ~/.local/bin/dsh`;插件不受影响,HTTP 端点照旧可用。
-- 插件不可用而回退真实 CLI 时,shim 专属选项(`--cwd`、`--permission` 等)会原样交给真实 CLI 并由它报错 —— 有意为之,不猜调用方意图。
-
-### 3. Windows / 无 bash+python3 环境:用 Go 版或 Python 版 shim
-
-`.sh` 版硬依赖 `bash` + `python3`(3 处:构造 JSON、解析响应、轮询循环)。**Windows 上
-`C:\Windows\System32\bash.exe` 只是 WSL 存根(未装发行版跑不了)**,那份通常用不了。
-
-Windows 有两条路,按目标机实际情况二选一:
-
-| | Go 版(`headless-shim.go`) | Python 版(`headless-shim.py`) |
-|---|---|---|
-| 运行时依赖 | **零**(单文件静态二进制) | 需要 Python 3(只用标准库) |
-| 被杀软误杀 | ⚠️ **常见**(见下) | 通常不触发(纯文本脚本) |
-| 启动速度 | 最快 | 慢几十毫秒,可忽略 |
-| 适用 | 能加白名单的机器 | 不便加白名单 / 已有 Python 的机器 |
-
-两份**参数与行为完全一致**,可以互换。
-
-#### 3a. Go 版:零运行时依赖,但会被杀软误杀
-
-Go 版编出 `CGO_ENABLED=0` 的**单文件静态二进制**,零运行时依赖:
-
-```bash
-make all        # → dist/: windows-amd64 / linux-amd64 / linux-arm64 / darwin-amd64 / darwin-arm64
-# 或只编当前平台
-make build
-```
-
-拷到目标机直接运行(不需要 bash / python / pwsh)。**推荐装进一个非系统盘的 bin 目录,命令名固定为 `dsh-shim`**:
-
-```powershell
-# 1) 选一个数据盘上的目录(示例用 D:\tools\bin;数据别放 C 盘时按自己盘符改)
-$dst = 'D:\tools\bin'
-New-Item -ItemType Directory -Force $dst | Out-Null
-Copy-Item .\dsh-shim-windows-amd64.exe "$dst\dsh-shim.exe"
-
-# 2) 确认能按名字调到(新开终端;或先临时 $env:Path = "$dst;$env:Path")
-dsh-shim.exe -version          # 应打印 0.3.0
-
-# 3) 不在 PATH 就把它加到用户 PATH 最前(不需要管理员权限)
-$userPath = [Environment]::GetEnvironmentVariable('Path','User')
-if (($userPath -split ';') -notcontains $dst) {
-  [Environment]::SetEnvironmentVariable('Path', "$dst;$userPath", 'User')
-}
-```
-
-装好后任何目录下直接 `dsh-shim.exe -task ...` 即可,不必写全路径:
-
-```powershell
-# Windows 桌面版:端口是随机的,不用自己查,程序会自动探测
-dsh-shim.exe -task "只回复两个字：收到" -permission danger-full-access
-
-# 任务书派工 + 完工信封
-dsh-shim.exe -prompt-file I:\work\proj\docs\proj-dsh-t1-prompt.md `
-    -cwd I:\work\proj -permission danger-full-access `
-    -provider <your-provider> -model <your-model> -effort max `
-    -wait-done 600 -done-dir I:\work\proj\evidence
-```
-
-⚠️ **杀软会拦未签名二进制(Windows 上最常见的坑)**:Windows Defender 以及第三方安全软件
-(火绒、360、腾讯电脑管家等)常把 Go 编出来的**无签名 exe** 判为可疑并**直接删除**。三种表现:
-
-| 表现 | 说明 |
-|---|---|
-| 刚拷就被删 | 复制完目录里看不到文件,或 `Copy-Item` 报源文件消失 |
-| 跑一次后文件消失 | 第一次 `-version` 正常,过几秒/几分钟文件没了 |
-| 能跑但被拦截执行 | 弹「已阻止」提示,退出码非 0 且 stderr 无 dsh 输出 |
-
-处置四个办法(按推荐顺序):
-
-1. **加白名单**(首选):把 `dsh-shim.exe` 所在路径加入杀软的信任区/排除项。
-   - Defender:设置 → 病毒和威胁防护 → 管理设置 → 排除项 → 添加文件或文件夹
-   - 火绒:防护中心 → 信任区 → 添加文件
-   加完**重新拷一次**,再 `Get-FileHash dsh-shim.exe` 与仓库 `dist/` 里那份比对。
-2. **改用 Python 版**(见 3b):纯文本脚本不触发可执行文件的启发式查杀,最省事的长期解。
-3. **自己编**(杀软对本地编译产物误报率更低):在目标机装 Go 后 `go build` 出 exe。
-4. **给 exe 签名**(有代码签名证书时最彻底,一般个人用户没有)。
-
-**别每次拷贝后都假定成功**:装完固定做一次
-`Get-FileHash <路径>\dsh-shim.exe -Algorithm SHA256`,与 `dist/dsh-shim-windows-amd64.exe`
-的 sha256 一致才算装好;文件不见了就是被杀软吃了,按上面处置。
-
-#### 3b. Python 版:纯文本脚本,绕开杀软误杀
-
-目标机有 Python 3 时(`python3 --version` 或 `python --version` 能出版本号即可),
-直接用 `examples/headless-shim.py` —— **只用标准库,不需要 pip install 任何东西**:
-
-```powershell
-# 拷到数据盘(同样别放 C 盘)
-Copy-Item .\headless-shim.py 'D:\tools\bin\dsh-shim.py'
-
-# 直接跑(参数与 Go 版完全一致)
-python dsh-shim.py -task "只回复两个字：收到" -permission danger-full-access
-```
-
-**注意 Windows 上的 `python` 可能是 Microsoft Store 的占位存根**(`WindowsApps\python.exe`),
-`where python` 有结果但运行无输出。真判据是 `python -c "print(1+1)"` 能打出 `2`;
-打不出来就换成真实解释器全路径(如 `J:\program\python\python.exe`)或改用 Go 版。
-
-**实测记录(Windows 11 + Python 3.12.10)**:该 `.py` 已真机验证通过 ——
-`-version`→0、`cwd` 不存在→1、空任务→1、空信封目录→2、零参数自动探测端口跑真实任务→0 且
-stdout 为模型文本、信封命中→0 且 stdout 为空。桌面版 web 端口随机这一点由自动探测覆盖。
-
-| 参数 | 作用 |
-|---|---|
-| `-task <文本>` / 位置参数 | 任务文本(位置参数多个词用空格连接) |
-| `-prompt-file <路径>` | 从文件读任务文本(UTF-8);给了这个就不用 `-task` |
-| `-cwd <目录>` | 工作目录(也是沙箱写边界),默认当前目录 |
-| `-permission <预设>` | `read-only` / `workspace-write` / `danger-full-access` |
-| `-preset <名>` | agent 预设名 |
-| `-provider` `-model` `-effort` | 模型三元组(provider+model 必须成对;effort 需两者都在) |
-| `-timeout <秒>` | 等 `turn/end` 上限,默认 3600 |
-| `-wait-done <秒>` | 完工信封协议,>0 开启;信封命中即退 0,超时无信封退 2 |
-| `-done-dir <目录>` | 信封目录,默认 `$DONE_DIR` 或 `~/.dsh/completions` |
-| `-base-url <URL>` | 插件基地址;不传则 `$DSH_WEB_SUBMIT_URL`,再不行自动探测 |
-
-**与 .sh 版的定位差异**:`.sh` 版冒充 PATH 上的 `dsh` 并透传非 headless 子命令(那是 POSIX 习惯);
-Windows 上原生 `dsh.cmd` 照常能用,所以 Go 版不冒充它,就是个派工客户端。
-
-**端口自动探测(Windows 专有)**:桌面版每次启动的 web 端口都变(实测 56265 → 65137 → 49781),
-写死必然过期。Go 版按 `tasklist` 取 Harness pid → `netstat -ano` 取该 pid 的 LISTENING 端口 →
-逐个探 `/x/headless/health`,再兜底 3080/3000/5000/5173。显式 `-base-url` 探活失败时也回落自动探测。
-
-退出码与 .sh 版一致:`0` 完成 / `1` 失败或超时 / `2` 未见完工信封。
-
 ## 实际使用(端到端)
 
 按「是否需要盯进度」分三种用法。示例统一用 `BASE=http://127.0.0.1:3080`。
-
-装了 shim 后,下面所有 HTTP 用法都可以写成一行命令,等价且更适合脚本/AI:
-
-```bash
-dsh headless --permission danger-full-access -C /path/to/repo "总结 README 并给出改进建议"
-```
 
 ### A. 交互式:边跑边看
 
@@ -504,9 +299,6 @@ print(texts[-1] if texts else "")'
 判成败**看 `turn/end` 的 `reason.kind`**(`completed` 为正常;`aborted` / `failed` 为异常)——
 不要只看提交时返回的 HTTP 200(那只说明任务被接受了)。
 
-用 shim 时这一步不用手写:它已经把最后一条 `assistant/message` 的文本打到 stdout,
-退出码就是判据(0 = `completed`,1 = 其他)。
-
 ### 排障自查
 
 | 想确认 | 怎么看 |
@@ -516,8 +308,6 @@ print(texts[-1] if texts else "")'
 | 有没有弹审批 / 挂起 | 会话事件流里 `approval` 出现次数应为 0(带 `permission` 时) |
 | 点了重启按钮没用 / 提示不受托管 | `GET /x/headless/health` 先看 **`restartMode`**:`systemd` = 单元重启,`desktop` = Windows 桌面版整壳重启(端口会变),`none` = 没有托管方,端点 `409`,只能手动;是任务在跑时也会 `409`,先看 `/active` 的 `count` |
 | 现在有没有任务在跑 | `GET /x/headless/active` → `{ok,count,active[]}`(重启 `dsh web` 前先确认 count=0) |
-| 跑 `dsh headless` 后 UI 侧栏没有 | `type -a dsh`:第一个必须是 `~/.local/bin/dsh`;stderr 出现 `falling back to dsh headless CLI` 说明插件不可用、已回退独立进程 |
-| shim 报 `real dsh not found` | 显式给 `DSH_HEADLESS_CLI=/path/to/dsh`;该值不能指向 shim 自身(脚本会检测自指并拒绝) |
 
 ## 权限预设与无人值守(`permission`)
 

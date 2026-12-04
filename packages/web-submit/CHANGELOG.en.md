@@ -3,6 +3,33 @@
 This repository is a fork of `deepseek-ai/dsh-web-submit` (maintained by the maintainer).
 Version numbers follow the plugin's own `package.json`. Usage and install: [README.en.md](README.en.md).
 
+> **The entries between v0.2.15 and v0.6.10 were never translated** — for that range see the
+> Chinese [CHANGELOG.md](CHANGELOG.md), which is complete and authoritative.
+
+## v0.6.11
+
+**Retires the in-house shim (P4 cleanup) — the plugin's own capabilities are unchanged.**
+
+The shim (`examples/headless-shim.{sh,py,go}` plus two platform files and an 802-line contract
+probe) was re-implementing what the official CLI already does, and it **had no cancel** — a
+dispatch could not be stopped, only waited out. `dsh --profile headless --json` covers the same
+ground (6-second return, reliable exit codes), and with `preset-mount.mjs` removed from `~/.dsh`
+the official `--session-id` continuation works again.
+
+| Action | What changed |
+|---|---|
+| Removed | `examples/headless-shim.{sh,py,go}`, `headless-shim_{unix,windows}.go`, `shim-contract-probe.py` |
+| Archived | `examples/SHIM-CONTRACT.md` → `examples/ARCHIVE-shim-contract.md` (clauses void, kept as evidence) |
+| Removed | The Go cross-build targets in `Makefile` (`build` / `all` / `windows` / `linux` / `darwin` / `clean`); only `packcheck` and `test` remain |
+| Packaging | Dropped the five shim entries from `package.json` `files`, added `examples/usage.mjs` |
+| Docs | Both READMEs lose the "install the shim", "Go/Python shim" and "completion-envelope" sections plus two troubleshooting rows; the install section is now "plugin only" |
+
+**For callers**: the one-liner `dsh headless "task"` no longer routes into the web process. Call
+`POST /x/headless` instead (sections A/B of the README have ready-made scripts), or use the
+official `dsh --profile headless --json` on the command line. The archived shim — including the
+copy that was deployed at `~/.local/bin/dsh` — lives in
+`.internal/web-submit/shim-archive-20261204/`; it can be restored from there but is not published.
+
 ## v0.2.14
 
 - **Windows restart support: the supervisor is now detected per platform**
