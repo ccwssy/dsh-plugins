@@ -15,9 +15,8 @@ second click — both right inside the Web UI.
 
 ## Quick orientation (callers, AI agents, scripts)
 
-1. **A task is only visible in the Web UI if it runs inside the web process** — there are exactly
-   two ways in: call this plugin's HTTP endpoints, or wrap `dsh headless "task"` with
-   [`examples/headless-shim.sh`](examples/headless-shim.sh).
+1. **A task is only visible in the Web UI if it runs inside the web process** — the only way in is
+   to call this plugin's HTTP endpoints.
 2. **A bare `dsh headless` is always a separate process**: invisible in the UI, no sidebar entry,
    no completion signal. **Installing the plugin does not change that** — the CLI resolves that
    subcommand before any plugin is loaded, so a plugin cannot intercept it.
@@ -177,11 +176,16 @@ worked, so both harness generations keep working.
 
 ## Install
 
-Two separate things — do not conflate them: the **plugin** (required, provides the HTTP endpoints)
-and the optional **shim** (makes `dsh headless` use those endpoints). `dsh plugin` installs the
+The plugin is all you need: it provides every HTTP endpoint. `dsh plugin` installs the
 plugin only: it does not — and cannot — register anything as a `dsh` command. (`dsh plugin` just
 forwards its arguments to pnpm inside the profile directory; there is no postinstall hook to hang
 that on, and it should not rewrite your PATH.)
+
+> **v0.6.11 drops the command-line shim.** The `examples/` wrappers that turned
+> `dsh headless "task"` into `POST /x/headless` (`.sh` / `.py` / `.go` plus a contract probe)
+> are retired along with the in-house shim — the official `dsh --profile headless --json`
+> covers the same ground and supports cancellation. For a one-line CLI form, use the official
+> CLI, or wrap the HTTP shapes in sections A/B below.
 
 ### 1. Install the plugin (required)
 
@@ -213,236 +217,9 @@ curl -s http://127.0.0.1:3080/x/headless/health
 # {"ok":true,"plugin":"dsh-web-submit","routePrefix":"/x","port":3080,"credential":"session-cookie"}
 ```
 
-### 2. Optional: install the shim (so `dsh headless "task"` goes through the plugin)
-
-With the plugin alone, `dsh headless "task"` still starts a separate process: invisible in the UI,
-no sidebar entry, no completion signal. If the caller (a human, or an AI/script) wants the in-process
-behaviour while keeping the command line unchanged, install the shim:
-
-```bash
-install -m 0755 examples/headless-shim.sh ~/.local/bin/dsh
-```
-
-The shim must sit on PATH **ahead of** the real dsh (`~/.local/bin` usually qualifies; check the
-order when `~/.npm-global/bin` is also on PATH):
-
-```bash
-type -a dsh
-# dsh is /home/you/.local/bin/dsh       <- the shim, must come first
-# dsh is /home/you/.npm-global/bin/dsh  <- the real CLI
-```
-
-`dsh headless "task"` then means: submit to the web process on 3080 → wait for `turn/end` → print the
-final answer to stdout, with `sessionId` on stderr (for troubleshooting and for finding it in the UI).
-
-| Input | Shim behaviour |
-|---|---|
-| `dsh headless "task"` / `dsh --profile headless "task"` | `POST /x/headless`, wait for `turn/end` |
-| Task from stdin (`… \| dsh headless -`, or no arguments + a pipe) | Same, task text comes from stdin |
-| `dsh headless --json` / `--session-id` / `-h` / `--help` | Passed through to the real CLI (no equivalent here) |
-| Unknown option (e.g. `--foo`) | Passed through to the real CLI (never guesses) |
-| Non-headless subcommand (`dsh web`, `dsh plugin …`) | Passed through to the real CLI |
-| Plugin unavailable (health not 200 / submit failed) | Warns on stderr, then falls back to the real CLI (separate process) |
-
-Extra task-level options the shim consumes (never forwarded to the real dsh):
-
-| Option | Meaning |
-|---|---|
-| `-C, --cwd <dir>` | Working directory (also the sandbox write boundary); default `$PWD` |
-| `--preset <name>` | Agent preset name; defaults to the profile default |
-| `--permission <name>` | Permission preset; use `danger-full-access` for unattended runs |
-| `--provider <id>` `--model <id>` | Select the model (both required together) |
-| `--effort <level>` | `reasoningEffort` (`off`/`low`/`medium`/`high`/`max`; needs provider+model) |
-| `--timeout <seconds>` | Upper bound for waiting on `turn/end`; default 3600 |
-| `--wait-done [seconds]` | Completion-envelope protocol: wait for this session's `*-done.json` before exiting; default 120s |
-
-### Completion-envelope protocol (`--wait-done`)
-
-`turn/end` only means the current round ended, not that the delivery is complete. For tasks that
-require "deliverables + a completion envelope", the real completion fact is `done.json` landing on
-disk — and on long sessions `status` rejects the whole history
-(`session history cut ... exceeds ...`), so the event stream contains no `turn/end` at all.
-
-With `--wait-done` the shim decides completion by the envelope instead:
-
-1. Every poll iteration **first scans** `DONE_DIR` for `*-done.json` and claims the envelope whose
-   `sessionId` matches this session; a hit exits 0 (without waiting for `turn/end`)
-2. On `turn/end` with `reason.kind=completed` it keeps waiting for the envelope, until a hit or
-   until `seconds` elapse
-3. If no envelope appears within `seconds` → exit **2** with `DONE-ENVELOPE-MISSING` on stderr
-
-The envelope's `sessionId` must equal the sid returned by the submit call (measured identical; the
-real value is available inside the dsh process as the `DSH_SESSION_ID` environment variable).
-Envelopes belonging to other sessions are skipped.
-
-```bash
-export DONE_DIR=/path/to/repo/evidence    # project tasks; defaults to ~/.dsh/completions
-dsh headless --permission danger-full-access -C /path/to/repo --wait-done \
-  "read docs/<project>-dsh-t<N>-prompt.md and follow it exactly"
-```
-
-The task brief must require the executor to write the envelope as `<task>-done.json` under
-`DONE_DIR`, otherwise the client waits until timeout.
-
-```bash
-dsh headless --permission danger-full-access -C /path/to/repo "run the tests and report back"
-echo "just reply OK" | dsh headless --permission danger-full-access   # task from stdin
-```
-
-Notes:
-
-- Environment variables mirror the CLI: `DSH_WEB_SUBMIT_URL` (default `http://127.0.0.1:3080`),
-  `DSH_HEADLESS_CWD`, `DSH_HEADLESS_TIMEOUT`, `DSH_HEADLESS_CLI` (path to the real dsh; set it when
-  auto-detection fails or when it would resolve back to the shim itself), `DONE_DIR` (completion
-  envelope directory; default `~/.dsh/completions`).
-- **Interactive/automation shells only.** systemd units launch `dsh` by absolute path and therefore
-  bypass the shim — deliberately.
-- Install under `~/.local/bin` only; do not shadow `/usr/local/bin/dsh` (that affects every user and
-  every other caller).
-- Uninstall: `rm ~/.local/bin/dsh`. The plugin is unaffected and the HTTP endpoints keep working.
-- When the plugin is unavailable and the run falls back to the real CLI, shim-only options (`--cwd`,
-  `--permission`, …) are forwarded verbatim and rejected there — deliberate: the shim never guesses.
-
-### 3. Windows / no bash+python3: use the Go or Python shim
-
-The `.sh` shim hard-depends on `bash` + `python3` (three call sites: building the JSON payload,
-parsing the response, and the polling loop). **On Windows `C:\Windows\System32\bash.exe` is only a
-WSL stub (unusable without an installed distro)**, so that script usually cannot run there.
-
-Windows has two options — pick one for the target machine:
-
-| | Go shim (`headless-shim.go`) | Python shim (`headless-shim.py`) |
-|---|---|---|
-| Runtime deps | **none** (single static binary) | Python 3 (stdlib only) |
-| Killed by antivirus | ⚠️ **common** (see below) | usually not flagged (plain text) |
-| Startup | fastest | tens of ms slower, negligible |
-| Best for | machines where you can whitelist | machines with Python / no whitelisting |
-
-Both take **identical arguments and behave the same**, so they are interchangeable.
-
-#### 3a. Go shim: zero runtime deps, but antivirus will flag it
-
-The Go shim builds a `CGO_ENABLED=0` **single static binary with zero runtime dependencies**:
-
-```bash
-make all        # → dist/: windows-amd64 / linux-amd64 / linux-arm64 / darwin-amd64 / darwin-arm64
-# or just the current platform
-make build
-```
-
-Copy it to the target machine and run it — no bash, python, or pwsh required. **Recommended: install it
-into a bin directory on a non-system drive, under the fixed name `dsh-shim`**:
-
-```powershell
-# 1) pick a directory on a data drive (D:\tools\bin here; change the drive as needed)
-$dst = 'D:\tools\bin'
-New-Item -ItemType Directory -Force $dst | Out-Null
-Copy-Item .\dsh-shim-windows-amd64.exe "$dst\dsh-shim.exe"
-
-# 2) confirm it resolves by name (fresh shell, or prepend $env:Path first)
-dsh-shim.exe -version          # should print 0.1.0
-
-# 3) not on PATH yet? prepend it to the user PATH (no admin needed)
-$userPath = [Environment]::GetEnvironmentVariable('Path','User')
-if (($userPath -split ';') -notcontains $dst) {
-  [Environment]::SetEnvironmentVariable('Path', "$dst;$userPath", 'User')
-}
-```
-
-After that you can call `dsh-shim.exe -task ...` from any directory, no full path needed:
-
-```powershell
-# Windows desktop app: the port is random, the shim discovers it
-dsh-shim.exe -task "just reply OK" -permission danger-full-access
-
-# Task brief + completion envelope
-dsh-shim.exe -prompt-file I:\work\proj\docs\proj-dsh-t1-prompt.md `
-    -cwd I:\work\proj -permission danger-full-access `
-    -provider <your-provider> -model <your-model> -effort max `
-    -wait-done 600 -done-dir I:\work\proj\evidence
-```
-
-⚠️ **Antivirus will flag unsigned binaries (the most common Windows pitfall)**: Windows Defender and
-third-party AV (Huorong, 360, Tencent PC Manager, …) routinely treat unsigned Go executables as
-suspicious and **delete them outright**. Three symptoms:
-
-| Symptom | What you see |
-|---|---|
-| Deleted right after copying | the file is missing from the directory, or `Copy-Item` reports the source vanished |
-| Runs once, then disappears | the first `-version` works; seconds/minutes later the file is gone |
-| Blocked at execution | an "blocked" popup, non-zero exit, nothing from dsh on stderr |
-
-Four fixes, in recommended order:
-
-1. **Whitelist it** (preferred): add the directory holding `dsh-shim.exe` to the AV's exclusions.
-   - Defender: Settings → Virus & threat protection → Manage settings → Exclusions → Add file/folder
-   - Huorong: Protection Center → Trust zone → Add file
-   Copy it **again** afterwards, then compare `Get-FileHash dsh-shim.exe` with the `dist/` binary.
-2. **Switch to the Python shim** (3b): a plain-text script does not trigger executable heuristics —
-   the least-effort long-term answer.
-3. **Build it yourself**: AV false-positive rates are lower for locally compiled output
-   (`go build` on the target machine).
-4. **Code-sign the exe**: the most thorough fix if you own a signing certificate; most individuals don't.
-
-**Never assume a copy succeeded.** After installing, always run
-`Get-FileHash <path>\dsh-shim.exe -Algorithm SHA256` and compare with
-`dist/dsh-shim-windows-amd64.exe`; if the file is gone, the AV ate it — apply the steps above.
-
-#### 3b. Python shim: plain text, sidesteps the AV false positive
-
-If the target machine has Python 3 (`python3 --version` or `python --version` prints a version),
-use `examples/headless-shim.py` — **standard library only, no `pip install` of anything**:
-
-```powershell
-# copy to a data drive (again: keep it off the system drive)
-Copy-Item .\headless-shim.py 'D:\tools\bin\dsh-shim.py'
-
-# run it (arguments are identical to the Go shim)
-python dsh-shim.py -task "just reply OK" -permission danger-full-access
-```
-
-**On Windows, `python` may be the Microsoft Store stub** (`WindowsApps\python.exe`): `where python`
-finds it but running it prints nothing. The real test is `python -c "print(1+1)"` printing `2`;
-if it doesn't, use the real interpreter's full path or fall back to the Go shim.
-
-**Measured (Windows 11 + Python 3.12.10)**: the `.py` was verified on a real Windows host — `-version`→0, missing `cwd`→1, empty task→1, empty envelope dir→2, a real task with
-zero-argument port auto-detection→0 with the model text on stdout, envelope hit→0 with empty stdout.
-The desktop app's random web port is covered by auto-detection.
-
-| Flag | Purpose |
-|---|---|
-| `-task <text>` / positional args | Task text (positional words are joined with spaces) |
-| `-prompt-file <path>` | Read the task text from a UTF-8 file; use instead of `-task` |
-| `-cwd <dir>` | Working directory (also the sandbox write boundary); defaults to the current directory |
-| `-permission <preset>` | `read-only` / `workspace-write` / `danger-full-access` |
-| `-preset <name>` | Agent preset name |
-| `-provider` `-model` `-effort` | Model triple (provider+model must come together; effort needs both) |
-| `-timeout <seconds>` | Upper bound for waiting on `turn/end`; default 3600 |
-| `-wait-done <seconds>` | Completion-envelope protocol, enabled when > 0; envelope hit exits 0, timeout exits 2 |
-| `-done-dir <dir>` | Envelope directory; defaults to `$DONE_DIR` or `~/.dsh/completions` |
-| `-base-url <URL>` | Plugin base URL; falls back to `$DSH_WEB_SUBMIT_URL`, then auto-discovery |
-
-**Positioning versus the .sh version**: the `.sh` shim impersonates `dsh` on `PATH` and passes
-non-headless subcommands through (the POSIX habit). On Windows the native `dsh.cmd` keeps working,
-so the Go shim does not impersonate it — it is simply a dispatch client.
-
-**Port auto-discovery (Windows-specific)**: the desktop app's web port changes on every launch
-(measured 56265 → 65137 → 49781), so any hardcoded port goes stale. The Go shim runs `tasklist` for
-the Harness pid, then `netstat -ano` for that pid's LISTENING ports, then probes
-`/x/headless/health` on each, with 3080/3000/5000/5173 as a fallback. An explicit `-base-url` that
-fails its health check also falls back to auto-discovery.
-
-Exit codes match the .sh version: `0` done / `1` failed or timed out / `2` no completion envelope.
-
 ## Real usage (end to end)
 
 Pick the shape that matches whether you need to watch progress. Examples use `BASE=http://127.0.0.1:3080`.
-
-With the shim installed, every HTTP shape below collapses into one command — handy for scripts and AI callers:
-
-```bash
-dsh headless --permission danger-full-access -C /path/to/repo "summarize the README and suggest improvements"
-```
 
 ### A. Interactive: watch it run
 
@@ -562,9 +339,6 @@ Decide success from the `turn/end` event's `reason.kind` (`completed` is normal;
 `aborted` / `failed` are not) — not from the HTTP 200 you got at submit time,
 which only means the task was accepted.
 
-The shim does this for you: it prints the last `assistant/message` text to stdout and exits
-0 on `completed`, 1 otherwise.
-
 ### Troubleshooting checklist
 
 | Want to confirm | How |
@@ -574,8 +348,6 @@ The shim does this for you: it prints the last `assistant/message` text to stdou
 | Any approval prompt / stall | `approval` occurrences in the session event stream should be 0 (when `permission` is set) |
 | Anything running right now | `GET /x/headless/active` -> `{ok,count,active[]}` (check count=0 before restarting `dsh web`) |
 | Restart button does nothing / "not supervised" | `GET /x/headless/health` and read **`restartMode`** first: `systemd` = unit restart, `desktop` = Windows Desktop whole-shell restart (the port changes), `none` = no supervisor, the endpoint answers `409` and only a manual restart works; `409` also means a task is still running — check `/active` `count` |
-| `dsh headless` ran but nothing appears in the sidebar | `type -a dsh`: the first entry must be `~/.local/bin/dsh`; `falling back to dsh headless CLI` on stderr means the plugin was unavailable and the run used a separate process |
-| Shim says `real dsh not found` | Set `DSH_HEADLESS_CLI=/path/to/dsh`; it must not point at the shim itself (the script detects self-reference and refuses) |
 
 ## Permissions and unattended runs (`permission`)
 

@@ -3,6 +3,29 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.6.11
+
+**退役自研 shim（P4 收尾）—— 插件本身能力零变化。**
+
+自研 shim（`examples/` 下 `.sh` 987/341 行、`.py` 987 行、`.go` 745 行 + 两个平台文件
++ 契约探针 802 行）是在重实现官方已有的能力，且**没有 cancel**（停不掉派工，只能干等烧额度）。
+官方 `dsh --profile headless --json` 已覆盖同等语义（6 秒返回、退出码可靠），
+`preset-mount.mjs` 也从 `~/.dsh` 摘除，官方 `--session-id` 续轮恢复。
+
+| 动作 | 内容 |
+|---|---|
+| 删除 | `examples/headless-shim.{sh,py,go}`、`headless-shim_{unix,windows}.go`、`shim-contract-probe.py` |
+| 归档 | `examples/SHIM-CONTRACT.md` → `examples/ARCHIVE-shim-contract.md`（条款作废，仅存证据） |
+| 删除 | `Makefile` 的 Go 交叉编译目标（`build` / `all` / `windows` / `linux` / `darwin` / `clean`），只留 `packcheck` / `test` |
+| 打包 | `package.json` 的 `files` 去掉 5 个 shim 条目，补 `examples/usage.mjs` |
+| 文档 | 中英 README 删掉「装 shim」「Go/Python 版」「完工信封协议」三节及排障表中 2 行；安装节改为「只需装插件」 |
+
+**调用方怎么改**：不再有「`dsh headless "任务"` 一句话进 web 进程」这条路。
+要进 web 进程就调 `POST /x/headless`（README「实际使用」A/B 两节有现成脚本），
+要命令行就直用官方 `dsh --profile headless --json`。旧 shim 的归档副本连同本机部署版
+（`~/.local/bin/dsh`）一并存在 `.internal/web-submit/shim-archive-20261204/`，
+需要时可直接取回，但不随包发布。
+
 ## v0.6.10
 
 **独立 A2A 监听补上 CSRF 闸 —— 0.6.8 那条修复漏了这半个面。**
