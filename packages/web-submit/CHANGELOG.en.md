@@ -6,6 +6,40 @@ Version numbers follow the plugin's own `package.json`. Usage and install: [READ
 > **The entries between v0.2.15 and v0.6.10 were never translated** — for that range see the
 > Chinese [CHANGELOG.md](CHANGELOG.md), which is complete and authoritative.
 
+## v0.7.0
+
+**Breaking: the gateway channel is gone, only api remains; two `health` fields are removed.**
+
+### Why
+
+`pickTransport()` used to choose once on first use between the in-process `typertGateway.invoke()`
+(gateway) and this process's own `/api` plus a signed cookie (api), then stay fixed. The gateway path
+**never switched on failure** — once its peer went stale the whole channel was dead, and it could be
+neither reproduced nor self-tested from outside the process; the only remedy was restarting the host.
+The api path self-heals on 401 and is fully reproducible from outside (measured: exchange the launch
+token for a cookie, then `POST /api/session/cancel` stops a runaway session).
+
+This is an unattended dispatch path, where **determinism and observability beat one loopback hop**.
+
+### Changes
+
+| Action | What changed |
+|---|---|
+| Removed | `gatewayCall()`, `gatewayService()`, `connectionService()`, `gatewayReady()`, `pickTransport()`, `splitRemote()` and the `transport` branch in `index.js`. The endpoint-spelling / `args` envelope / parameter-name probing inside `rpc()` is **untouched** |
+| Deprecated | The `Config.transport` key is **kept but ignored**: any string is accepted (no value validation) and behaviour is always api. A non-empty value other than `api` emits one warning — `transport "<value>" is ignored — this plugin only speaks api since 0.7.0` — **once per process**. `DSH_WEB_SUBMIT_TRANSPORT` is accepted, ignored, and emits the same warning |
+| Why the key stays | An existing profile may carry `transport: gateway` / `auto`, and deleting the field risks failing that profile's schemastery check |
+| `health` | `transport` is a constant `"api"`; `transportPreference` and `gatewayReady` are **removed**; every other field is unchanged |
+| Bugfix | `health.credential` used to report "is a cookie held right now" — cleared during a 401 re-exchange, and never set at all on a harness whose `/api` is open, so a process that had **just submitted a task successfully still answered `pending`**. It now latches on "did this process ever obtain one": `session-cookie` from the first successful mint (including a 401 re-mint) until the process ends, `pending` only when that never happened |
+| Client | The whole **Settings → General → "Headless transport"** row is **deleted** (`headless-transport` under `settings.general.item`). A picker with one remaining option changes nothing when clicked, which is worse than no picker. The sidebar "重启 DSH" button stays |
+
+### What callers must change
+
+- Code that reads `health` to decide the channel: `transport` is now always `"api"`, and
+  `transportPreference` / `gatewayReady` no longer exist (reading them yields `undefined`).
+- A profile configured with `transport: gateway` **still starts** — it just logs one warning and uses
+  api. Delete the key from the profile to silence the warning.
+- The Settings transport row is gone; the sidebar footer is the only restart entry point.
+
 ## v0.6.11
 
 **Retires the in-house shim (P4 cleanup) — the plugin's own capabilities are unchanged.**

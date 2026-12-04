@@ -7,9 +7,10 @@ approval questions appear in the Web UI.
 
 No separate headless process, no webhook glue: one plugin, seven endpoints.
 
-It also ships a client half: **Settings → General → “Headless transport”** switches the channel
-(auto / gateway / api), and the sidebar footer carries a “重启 DSH” restart button that asks for a
-second click — both right inside the Web UI.
+It also ships a client half: the sidebar footer carries a “重启 DSH” restart button that asks for a
+second click — right inside the Web UI.
+(The **Settings → General → “Headless transport”** row was removed in 0.7.0: with only the api
+channel left, a one-option picker changes nothing.)
 
 > 中文文档:[README.md](README.md)
 
@@ -47,35 +48,29 @@ the plugin needs for `/api` is minted by the plugin itself (next section).
 
 ## How it talks to the harness
 
-The plugin runs inside the `dsh web` process and has two channels. **One is picked on first use and
-then fixed**:
+**This plugin only speaks the api channel** — the process's own `/api` surface plus the signed
+cookie minted from its launch token. 0.7.0 removed the gateway channel; the `transport` config key
+is kept but ignored.
 
-| Channel | Available when | Mechanism |
-|---|---|---|
-| `gateway` (preferred) | `typertGateway` exists and `connection.browserPeer` is available (dsh >= 0.2.1-rc.2) | `gateway.invoke({ peer, namespace, method, args: { request } })` — in-process, no HTTP hop and no cookie; the owner Peer comes from the connection service because `invoke()` asserts `peer.signal` |
-| `api` (fallback) | either of the above is missing (older harness) | `/api` on this process with a signed cookie; a 401 drops and re-mints it once |
+| Channel | Mechanism |
+|---|---|
+| `api` (only) | `/api` on this process with a signed cookie; a 401 drops and re-mints it once |
 
-`GET /x/headless/health` reports the active channel in `transport`, the configured value in
-`transportPreference`, and whether the in-process gateway plus owner Peer is currently usable in
-`gatewayReady` (useful when `gateway` is forced on an environment that cannot provide it).
+`GET /x/headless/health` reports `transport` as a constant `"api"`, and `credential` as the true
+current state (`pending` = no cookie was ever obtained in this process, `session-cookie` = one was,
+including after a successful 401 re-mint).
 
-**Why it never switches on failure**: replaying `session/create` or `session/prompt` over the other
-channel would submit the same task twice, so the choice is made once and a failing call is reported.
+**Why the gateway is gone**: that path depended on the in-process `typertGateway` plus
+`connection.browserPeer`, never switched on failure, and could not be reproduced or self-tested
+from outside the process; the api path self-heals on 401 and is fully reproducible from outside.
+This is an unattended dispatch path, where **determinism and observability beat one loopback hop**.
 
-### Switching the channel in the Web UI
-
-The plugin ships a client half: **Settings → General → “Headless transport”** (directly under
-“Thinking language”) offers `Auto (gateway first)` / `gateway (in-process)` / `api (HTTP + signed cookie)`.
-The choice is written to this plugin's entry in the profile's `cordis.patch.yml` (the `transport`
-field), exactly like editing the config by hand.
-
-- `transport` is a schemastery **volatile field**: once written, the next `pickTransport()` in the same
-  process reads it without re-mounting the plugin.
-- The channel is still **fixed once chosen**, so a process that has already submitted a task needs a
-  `dsh web` restart to actually switch (the card's subtitle says so). After switching,
-  `GET /x/headless/health` reports the new `transportPreference` immediately while `transport` keeps
-  the old value until that restart.
-- `DSH_WEB_SUBMIT_TRANSPORT` still wins over the UI/config write, and using it requires a restart.
+**Why the `transport` key is kept rather than deleted**: an existing profile may carry
+`transport: gateway` / `auto`, and removing the field risks failing that profile's schemastery
+check on the next mount. So the key stays, accepts any string, and its value is **ignored
+outright**; a non-`api` value emits one warning (`transport "<value>" is ignored — this plugin only
+speaks api since 0.7.0`) once per process. `DSH_WEB_SUBMIT_TRANSPORT` is likewise accepted,
+ignored, and triggers the same warning.
 
 ### One-click restart (sidebar button)
 
@@ -113,9 +108,9 @@ itself once `health` answers again.
 - The dot probes `GET /x/headless/health` every 5 s: green = online, red = offline (it goes red for a
   moment during the restart).
 - **Refused while a task is running**: the host checks the running sessions from `session.list` and
-  answers `409` when `count > 0`, so a channel switch never kills a live turn.
-- The “Headless transport” row in Settings carries the same restart button (with a second click to
-  confirm), which is the natural place to restart right after switching the channel.
+  answers `409` when `count > 0`, so picking up a new plugin version never kills a live turn.
+- **No transport row in Settings any more**: 0.7.0 removed the “Headless transport” row (only the api
+  channel is left), so the sidebar footer is the single restart entry point.
 - **First try on the Desktop**: launch dsh with `DSH_WEB_SUBMIT_RESTART_DRYRUN=1`; the endpoint then only
   writes the helper script and answers `202 {dryRun:true}` (nothing is killed or relaunched). Check
   `restartMode=desktop` and the script contents, then drop the variable.
@@ -135,6 +130,11 @@ It can do what an external CLI cannot: mint the `/api` credential from the proce
 
 The credential comes from inside the process, so nothing is configured by hand
 and no token has to be copied around.
+
+`health.credential` reports the **true current state**: `pending` only when this
+process never obtained a cookie; once one is minted (including a successful 401
+re-exchange) it becomes `session-cookie` and stays that way until the process
+ends. Discarding a rejected cookie does not flip it back to `pending`.
 
 **RPC contract.** Old builds register dotted endpoints (`session.create`) with
 arguments at the top level of the payload; current builds register the typert
@@ -164,8 +164,8 @@ Outside it, two gates refuse the work:
 | `< 0.2.1-alpha.4` | `/api` is open on loopback; the exchange is skipped | dotted endpoints `session.create`, `session.prompt`; arguments at the payload top level; history via `session.history` | **Not supported**: the probe branch remains in code, but the manifest makes dsh refuse the install |
 | `>= 0.3.0` | not verified | not verified | **Not supported**: widen after testing |
 
-`GET /x/headless/health` reports `transport`, `dshVersion`, `supportedDsh` and `compatible`
-(`compatible: null` means the version is unknown).
+`GET /x/headless/health` reports `transport` (a constant `"api"` since 0.7.0), `dshVersion`,
+`supportedDsh` and `compatible` (`compatible: null` means the version is unknown).
 
 Node `>=20`. The only npm dependency the plugin itself needs is `@deepseek-ai/schemastery`;
 `@deepseek-ai/dsh` is a host-provided peer marked `optional`, so pnpm does not drag the whole dsh
@@ -394,7 +394,7 @@ move the task's output inside the session workspace instead of using this preset
 | `pollIntervalMs` | `1500` | Poll interval behind the SSE stream |
 | `defaultPermission` | `""` (off) | Permission preset applied to submitted sessions that carry no body override; the body's `permission` wins |
 | `allowUnsupportedDsh` | `false` | Submit anyway when the host dsh is outside the supported range (default: refuse with `409`); `DSH_WEB_SUBMIT_ALLOW_UNSUPPORTED=1` is equivalent |
-| `transport` | `"auto"` | `auto` (probe, gateway first) / `gateway` / `api`; switchable in **Settings → General → Headless transport** (volatile, read on write); the `DSH_WEB_SUBMIT_TRANSPORT` environment variable wins over the config |
+| `transport` | `"auto"` | **Deprecated, ignored since 0.7.0.** The key is kept only so an old profile (`transport: gateway` / `auto`) still passes its schemastery check: any string is accepted and changes nothing, and a non-`api` value emits one warning per process. `DSH_WEB_SUBMIT_TRANSPORT` is accepted and ignored the same way |
 
 ## Changelog
 

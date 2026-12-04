@@ -5,8 +5,9 @@
 
 不需要另起 headless 进程,也不需要 webhook 串联:一个插件、七个端点。
 
-插件还自带 Web UI 半:设置 → 通用设置里有「headless 通道」开关(auto / gateway / api),
-侧边栏底部有带二次确认的「重启 DSH」按钮 —— 换通道、重启都可在界面里完成。
+插件还自带 Web UI 半:侧边栏底部有带二次确认的「重启 DSH」按钮 —— 重启可在界面里完成。
+(设置里的「headless 通道」选择行已在 0.7.0 删除:只剩 api 一条通道,单档选择器点了也不会
+改变行为。)
 
 > English documentation: [README.en.md](README.en.md)
 
@@ -39,31 +40,25 @@
 
 ## 与 harness 的通信方式
 
-插件运行在 `dsh web` 进程内,有两条通道,**首次调用时自动择一,之后固定**:
+**本插件只走 api 通道**(进程内 `/api` 面 + 由启动令牌换来的签名 Cookie);
+0.7.0 起删除了 gateway 通道,`transport` 配置项保留但被忽略。
 
-| 通道 | 生效条件 | 实现 |
-|---|---|---|
-| `gateway`(优先) | 进程内有 `typertGateway`,且 `connection.browserPeer` 可用(dsh >= 0.2.1-rc.2) | `gateway.invoke({ peer, namespace, method, args: { request } })` —— 进程内直调,无 HTTP、无 Cookie;owner peer 由 connection 服务提供,`invoke()` 会断言 `peer.signal` |
-| `api`(回退) | 上述任一不可用(更早的 harness) | 本进程 `/api` 面上带签名 Cookie 请求;401 时丢弃并重换一次 |
+| 通道 | 实现 |
+|---|---|
+| `api`(唯一) | 本进程 `/api` 面上带签名 Cookie 请求;401 时丢弃并重换一次 |
 
-`GET /x/headless/health` 的 `transport` 字段直接告诉你当前用的是哪条;`transportPreference` 是你配的值,
-`gatewayReady` 表示进程内 gateway + owner peer 此刻是否可用(便于确认「强制 gateway 但环境不支持」这类错配)。
+`GET /x/headless/health` 的 `transport` 字段恒为 `"api"`;`credential` 报当前凭证的真实状态
+(`pending` = 本进程从未成功换取过,`session-cookie` = 成功换取过,或 401 重换成功)。
 
-**为什么不在失败时切换**:`session/create` 与 `session/prompt` 若在另一条通道重放,同一个任务会提交两次,
-所以只在启动时择一,单次调用失败就如实报错。
+**为什么删掉 gateway**:那条路径依赖进程内的 `typertGateway` 与 `connection.browserPeer`,
+失败时不切换、且从进程外无法复现与自测;而 api 通道 401 能自愈、从外部完全可复现。
+这是无人值守的派工链路,**确定性与可观测性优先于一次 loopback 往返的延迟**。
 
-### 在 Web UI 里切换通道
-
-插件自带 Client 半:**设置 → 通用设置 → 「headless 通道」**(就在「思考语言」下面),
-三个选项 `自动(gateway 优先)` / `gateway(进程内直调)` / `api(HTTP + 签名 Cookie)`。
-选择写进 profile 的 `cordis.patch.yml` 里本插件条目的 `transport` 字段,与手工改配置等价。
-
-- `transport` 是 schemastery 的 **volatile 字段**:写完后同一进程内下一份 `pickTransport()` 立即读到新值,
-  不需要重挂插件。
-- 但通道**一经择一即固定**,所以已经提交过任务的进程仍需重启 `dsh web` 才真正换通道
-  (卡片副标题写明了这一点)。切换后看 `GET /x/headless/health` 的 `transportPreference` / `transport`:
-  前者立刻变,后者在重启前保持旧值。
-- `DSH_WEB_SUBMIT_TRANSPORT` 环境变量仍然优先于 UI/配置写入;要用它就必须重启。
+**为什么 `transport` 配置项不删**:已有部署的 profile 里可能写着 `transport: gateway` /
+`auto`,直接删字段有让老配置在 schemastery 校验期报错的风险。所以字段保留、接受任意字符串、
+**完全忽略其值**,读到非 `api` 的值时打一条 warn(`transport "<value>" is ignored — this plugin
+only speaks api since 0.7.0`),同一进程只打一次。`DSH_WEB_SUBMIT_TRANSPORT` 环境变量同样接受但
+忽略,并触发同一条 warn。
 
 ### 一键重启(侧边栏按钮)
 
@@ -95,8 +90,9 @@
   那个单元不会重启它,误判成 `systemd` 就会把进程杀掉不回来。
 - **圆点每 5 秒探一次 `health`**:绿 = 在线,红 = 离线(重启过程中会短暂变红)。
 - **有任务在跑时拒绝**:host 先查 `session.list` 的 running 会话,`count > 0` 一律 `409`,
-  不会为了换通道杀掉正在跑的任务。
-- **设置页「headless 通道」行内也有一个同样的重启按钮**,切完通道就地重启最顺手。
+  不会为了换插件版本杀掉正在跑的任务。
+- **设置页不再有通道行**:0.7.0 删了「headless 通道」选择行(只剩 api 一条通道),
+  重启入口只剩侧边栏底部这一个。
 - **桌面版首次试跑**:带 `DSH_WEB_SUBMIT_RESTART_DRYRUN=1` 启动 dsh,端点只落盘助手脚本并回
   `202 {dryRun:true}`(不杀不拉),确认 `restartMode=desktop` 与脚本内容无误后再去掉该变量。
 
@@ -111,6 +107,10 @@
 - **旧版 0.2.x**:`/api` 在回环上开放,插件自动跳过换取,直接裸请求。
 
 凭证完全来自进程内部,无需任何手工配置,也不用复制令牌。
+
+`health.credential` 报的是**当前真实状态**:本进程从未成功换取过才是 `pending`;
+一旦换到签名 Cookie(含 401 后重换成功)就翻成 `session-cookie` 并保持到进程结束。
+换凭证期间(401 后丢弃旧 Cookie 的那一瞬)不会回退成 `pending`。
 
 **RPC 契约**:旧版注册点号端点(`session.create`),参数直接放在 payload 顶层;当前版本注册 typert 拼写(`session/create`),
 参数包在 `args.request` 里,历史读取改用 `session.page`(需要 `address` 与日志切点 `throughSeq`)。
@@ -131,7 +131,7 @@
 | dsh 版本 | `/api` 鉴权 | 端点与参数 | 状态 |
 |---|---|---|---|
 | `0.2.1-alpha.4` / `0.2.1-rc.2` | 必须带签名 Cookie,插件用进程内启动令牌自动换取 | typert 端点 `session/create`、`session/prompt`;参数包在 `args.request`;历史读取走 `session.page`(`address` + `throughSeq`) | 已端到端实测 |
-| `0.2.2-rc.1` | 同上(gateway 传输为主,`health` 报 `transport: gateway`) | 同上;`POST /x/headless` 带 `provider`/`model`/`reasoningEffort` 的 `selectModel` 路径已实测,提交后 `cordis.patch.yml` 既有 `agent-default-model` 不被改写 | 已端到端实测(2026-11-05) |
+| `0.2.2-rc.1` | 同上(0.7.0 起一律 api,`health` 恒报 `transport: api`) | 同上;`POST /x/headless` 带 `provider`/`model`/`reasoningEffort` 的 `selectModel` 路径已实测,提交后 `cordis.patch.yml` 既有 `agent-default-model` 不被改写 | 已端到端实测(2026-11-05) |
 | `0.2.2-rc.3` | 同上 | 同上;新发现:内核把 `session.page` 超 `throughSeq` 的错误文案改成 `session history cut N exceeds <cursor>`(旧文案 `past cursor N` 已废),v0.2.11 起双正则兼容 | 已端到端实测(2026-11-18) |
 | `0.2.2-rc.4` | 同上(`health.dshVersion=0.2.2-rc.4`) | 同上;事件流末尾新增 `session/title`,status 摘要类消费者需自处理事件顺序(本仓 status 子命令已修) | 已端到端实测(2026-11-18) |
 | `< 0.2.1-alpha.4` | `/api` 在回环上开放,插件跳过换取直接请求 | 点号端点 `session.create`、`session.prompt`;参数放 payload 顶层;历史走 `session.history` | **不在支持范围**:代码里保留探测分支,但 manifest 会让 dsh 拒绝安装 |
@@ -351,7 +351,7 @@ zstdcat ~/.dsh/sessions/<workspace>/<sessionId>/session.v4.jsonl*.zstd |
 | `pollIntervalMs` | `1500` | SSE 背后的轮询间隔 |
 | `defaultPermission` | `""`(不套用) | 提交的会话默认套用的权限预设名;请求体带 `permission` 时以请求体为准 |
 | `allowUnsupportedDsh` | `false` | 宿主 dsh 超出支持范围时仍允许提交(默认拒绝,`409`);环境变量 `DSH_WEB_SUBMIT_ALLOW_UNSUPPORTED=1` 等价 |
-| `transport` | `"auto"` | `auto`(探测:gateway 优先)/`gateway`/`api`(强制);**设置 → 通用设置 → headless 通道**里可直接切换(volatile,写入即读);环境变量 `DSH_WEB_SUBMIT_TRANSPORT` 优先于配置 |
+| `transport` | `"auto"` | **废弃项,0.7.0 起被忽略**。字段保留只为老 profile(`transport: gateway` / `auto`)能通过 schemastery 校验:接受任意字符串、不改行为,非 `api` 时打一条 warn(同进程只打一次)。环境变量 `DSH_WEB_SUBMIT_TRANSPORT` 同样接受但忽略 |
 | `a2aListenHost` | `"0.0.0.0"` | 独立 A2A 监听地址 |
 | `a2aListenPort` | `19912` | 独立 A2A 监听端口;`0` = 关闭独立监听 |
 | `a2aToken` | `""` | 独立监听的 Bearer token;空则读 `DSH_A2A_TOKEN`。**两者都为空则不启动监听** |

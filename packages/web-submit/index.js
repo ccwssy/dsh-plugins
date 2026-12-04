@@ -74,6 +74,91 @@ export function readVolatile(ref) {
   }
 }
 
+/** The only transport this plugin speaks. Reported verbatim by `health`. */
+export const API_TRANSPORT = "api";
+
+/**
+ * Build the one-shot notice for a transport setting this version no longer
+ * honours.
+ *
+ * 0.7.0 removed the in-process typert gateway: every harness call now goes over
+ * this process's own `/api` surface. The `transport` config key (and
+ * `DSH_WEB_SUBMIT_TRANSPORT`) is still **accepted** so an existing profile
+ * cannot fail its schema check on the next mount, but its value is ignored.
+ *
+ * Saying so is the honest option: honouring a different channel than the
+ * operator configured, silently, is worse than one warning line. It is also
+ * said **once per process** — a warn on every health probe would be noise, and
+ * the health payload already reports the truth (`transport: "api"`).
+ *
+ * @param options.warn - sink for the line (tests inject a collector).
+ * @returns `(configured) => boolean` — true when a warning was emitted.
+ */
+export function createTransportNotice(options = {}) {
+  const warn = typeof options.warn === "function" ? options.warn : (line) => console.warn(line);
+  let sent = false;
+  return function noticeTransport(configured) {
+    if (sent) return false;
+    const value = typeof configured === "string" ? configured.trim() : "";
+    if (value === "" || value.toLowerCase() === API_TRANSPORT) return false;
+    sent = true;
+    warn(
+      'dsh-web-submit: transport "' + value + '" is ignored — this plugin only ' +
+        "speaks api since 0.7.0",
+    );
+    return true;
+  };
+}
+
+/**
+ * The `/api` credential as this process actually holds it.
+ *
+ * Two facts are tracked separately on purpose:
+ *
+ *   - `cookie`  — the signed cookie replayed on the next request;
+ *   - `minted`  — whether one was **ever** obtained in this process lifetime.
+ *
+ * Reporting `health.credential` from `cookie` alone was a real defect: a 401
+ * refresh clears the cookie before re-minting, and a harness whose `/api` is
+ * open on loopback leaves it unset forever while submissions succeed — so the
+ * endpoint answered `pending` for a process that had just submitted a task.
+ * `minted` latches, so the reported state is "did this process ever get a
+ * credential", not "is one in hand at this instant".
+ *
+ * `discard()` deliberately does **not** clear `minted`: a rejected cookie is
+ * not a harness that never needed one.
+ *
+ * @returns `{ cookie, minted(), adopt(value), discard(), label() }`.
+ */
+export function createCredentialState() {
+  let cookie;
+  let minted = false;
+  return {
+    get cookie() {
+      return cookie;
+    },
+    minted() {
+      return minted;
+    },
+    adopt(value) {
+      // An empty value is not a credential. Only a real cookieflips the latch:
+      // otherwise a caller that swallows a failed exchange could make `health`
+      // claim success by calling adopt(undefined).
+      if (typeof value !== "string" || value.trim() === "") return cookie;
+      cookie = value;
+      minted = true;
+      return cookie;
+    },
+    discard() {
+      cookie = void 0;
+    },
+    /** The value `GET /x/headless/health` reports for `credential`. */
+    label() {
+      return minted ? "session-cookie" : "pending";
+    },
+  };
+}
+
 export const Config = z.object({
   routePrefix: z.string().default("/x"),
   maxBodyBytes: z.number().default(1_048_576),
@@ -83,8 +168,12 @@ export const Config = z.object({
   /** Submit anyway when the host dsh is outside SUPPORTED_DSH_RANGE. */
   allowUnsupportedDsh: z.boolean().default(false),
   /**
-   * Transport: "auto" (probe), "gateway", or "api". Volatile so the settings
-   * card's write is visible to this process without re-mounting the plugin.
+   * DEPRECATED, ignored since 0.7.0. Kept as a schemastery key so a profile
+   * written for 0.6.x (`transport: gateway` / `auto`) still validates on mount;
+   * any value is accepted and then discarded — the plugin only speaks api.
+   * Emitting a one-shot warning instead of rejecting the config is deliberate
+   * (see createTransportNotice). Still volatile: a stale settings-card write
+   * must stay harmless rather than remounting the plugin.
    */
   transport: applyVolatile(z.string().default("auto")),
   /** URL prefix of the A2A v1.0 surface mounted next to /x. */
@@ -458,8 +547,14 @@ export async function apply(ctx, config) {
     );
   }
 
-  /** Signed browser/API credential for this process's /api surface, once minted. */
-  let credential;
+  /**
+   * Signed `/api` credential for this process's own surface.
+   *
+   * `label()` (what `health` reports) flips to `session-cookie` the moment the
+   * first exchange succeeds and stays there for the life of the process — see
+   * createCredentialState for why the latching matters.
+   */
+  const credential = createCredentialState();
   let credentialExchange;
 
   function baseUrl() {
@@ -489,7 +584,7 @@ export async function apply(ctx, config) {
       .map((value) => value.split(";")[0].trim())
       .filter(Boolean);
     if (cookies.length === 0) throw new Error("credential exchange returned no session cookie");
-    credential = cookies.join("; ");
+    credential.adopt(cookies.join("; "));
     return true;
   }
 
@@ -506,10 +601,10 @@ export async function apply(ctx, config) {
   /** One call to the harness's own /api surface, re-authenticating at most once. */
   async function apiFetch(path, init, retried = false) {
     const headers = { ...(init && init.headers) };
-    if (credential !== void 0) headers.cookie = credential;
+    if (credential.cookie !== void 0) headers.cookie = credential.cookie;
     const res = await fetch(baseUrl() + path, { ...init, headers });
     if (res.status === 401 && !retried) {
-      credential = void 0;
+      credential.discard();
       credentialExchange = void 0;
       await credentialReady();
       return apiFetch(path, init, true);
@@ -577,20 +672,6 @@ export async function apply(ctx, config) {
     return { value: result.value, used };
   }
 
-  /**
-   * Two transports into the harness:
-   * - "gateway": in-process typert gateway (dsh >= 0.2.1-rc.2) — no HTTP hop and
-   *   no /api credential, but it needs the Host's owner Peer;
-   * - "api": the process's own /api surface with the signed cookie minted from
-   *   the launch token (older harnesses, or a gateway that is not ready).
-   * The choice is made lazily, once, and then fixed: replaying create/prompt on
-   * the other transport could run one task twice.
-   */
-  let transport;
-
-  const connectionService = () => ctx.get("connection") ?? ctx.root?.get?.("connection");
-  const gatewayService = () => ctx.get("typertGateway") ?? ctx.root?.get?.("typertGateway");
-
   /** Ops escape hatch: accept an out-of-range host without editing the profile. */
   const allowUnsupported =
     config.allowUnsupportedDsh === true ||
@@ -599,74 +680,22 @@ export async function apply(ctx, config) {
     );
 
   /**
-   * `DSH_WEB_SUBMIT_TRANSPORT` overrides the plugin config (ops escape hatch).
-   * Re-read on every call: `transport` is a volatile field, so a settings-card
-   * write must be visible here without re-mounting the plugin.
+   * Emit the one-shot notice for a configured transport that no longer exists.
+   *
+   * 0.7.0 removed the in-process typert gateway, so this plugin only ever
+   * speaks api. The `transport` setting (and `DSH_WEB_SUBMIT_TRANSPORT`) is
+   * still *accepted* — an existing profile that says `gateway` or `auto` must
+   * not fail its schema check on the next mount — but its value is ignored.
+   * Saying so once per process is the only honest thing to do: silently
+   * honouring a different channel than the operator configured is worse than
+   * a warning, and a warning on every health probe is noise.
    */
-  function transportPreference() {
-    const configured = readVolatile(config.transport);
-    return String(process.env.DSH_WEB_SUBMIT_TRANSPORT || configured || "auto")
-      .trim()
-      .toLowerCase();
-  }
+  const noticeTransport = createTransportNotice();
 
-  function gatewayReady() {
-    const gateway = gatewayService();
-    return (
-      gateway !== void 0 &&
-      typeof gateway.invoke === "function" &&
-      connectionService()?.browserPeer !== void 0
-    );
-  }
+  noticeTransport(process.env.DSH_WEB_SUBMIT_TRANSPORT || readVolatile(config.transport));
 
-  function pickTransport() {
-    if (transport !== void 0) return transport;
-    const preference = transportPreference();
-    if (preference === "api") transport = "api";
-    else if (preference === "gateway") transport = "gateway";
-    else transport = gatewayReady() ? "gateway" : "api";
-    return transport;
-  }
-
-  /** "session.page" -> { namespace: "session", method: "page" }. */
-  function splitRemote(method) {
-    const separator = method.includes("/") ? "/" : ".";
-    const at = method.indexOf(separator);
-    if (at <= 0) throw new Error("unsupported remote method: " + method);
-    return { namespace: method.slice(0, at), method: method.slice(at + 1) };
-  }
-
-  /**
-   * One Remote call through the in-process gateway. The owner Peer comes from
-   * the Host connection service: invoke() asserts `peer.signal` and reads
-   * `peer.principal`, and only an owner principal skips remote-access checks.
-   */
-  async function gatewayCall(method, payload) {
-    const gateway = gatewayService();
-    const peer = connectionService()?.browserPeer;
-    if (gateway === void 0 || peer === void 0) {
-      throw new Error("typert gateway is unavailable in this process");
-    }
-    const remote = splitRemote(method);
-    const invoke = (field) =>
-      gateway.invoke({
-        peer,
-        namespace: remote.namespace,
-        method: remote.method,
-        args: { [field]: payload },
-      });
-    try {
-      return await invoke("request");
-    } catch (error) {
-      // The descriptor's request field was renamed once already (`_request`).
-      if (String((error && error.message) || error).includes('missing "_request"')) return invoke("_request");
-      throw error;
-    }
-  }
-
-  /** One harness RPC over the selected transport. */
+  /** One harness RPC, always over this process's own /api surface. */
   async function rpc(method, payload) {
-    if (pickTransport() === "gateway") return gatewayCall(method, payload);
     const known = wireEndpoints.get(method);
     const candidates =
       known !== void 0
@@ -844,10 +873,8 @@ export async function apply(ctx, config) {
             plugin: name,
             routePrefix: prefix,
             port: ctx.webServer.port ?? null,
-            transport: pickTransport(),
-            transportPreference: transportPreference(),
-            gatewayReady: gatewayReady(),
-            credential: credential === void 0 ? "pending" : "session-cookie",
+            transport: API_TRANSPORT,
+            credential: credential.label(),
             dshVersion: dshVersion ?? null,
             supportedDsh: SUPPORTED_DSH_RANGE,
             compatible: dshCompatible ?? null,
@@ -859,8 +886,8 @@ export async function apply(ctx, config) {
         }
 
         // POST /x/headless/restart : hand the process back to whatever supervises
-        // it — systemd on Linux, the Desktop shell on Windows — so a new transport
-        // or a new plugin version takes effect.
+        // it — systemd on Linux, the Desktop shell on Windows — so a newly
+        // installed plugin version takes effect.
         if (req.method === "POST" && path === RESTART) {
           const supervision = restartSupervision();
           if (supervision.mode === "none") {
