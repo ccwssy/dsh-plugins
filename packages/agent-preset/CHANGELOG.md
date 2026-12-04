@@ -2,6 +2,196 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v0.4.4
+
+**`subagent` / `subagent_fork` 移出成本折叠并加上代码层硬保护（NEVER_FOLD）。
+工具面 16 → 18，`tools` 段 2,952 → 3,923 token（+971），首请求 prompt 3,943 → 4,796。**
+多付的 token 是**修复缺陷的代价**，不是回退：上一轮把刚装上的功能立刻折没了。
+
+### 1. 上一轮折错了，错在判据用在一个不具代表性的样本上
+
+v0.4.3 的折叠判据本身没问题（占用 ≥ 90 tok 且 < 10% 会话使用），
+**问题是 `subagent` 的 0% 不表示「没人要」，它表示「压根没装」**：
+0.4.1 的预设只有 11 个 row、没有 `delegation` 行，`subagent` 这个工具在那些会话里
+根本不存在，自然 0 调用。而 0.4.2 部署后它是用户点名要的能力
+（原话：「青羽没有任务列表，没有子代理，改个功能要1个小时」）。
+刚装上就折掉 = 换一种方式让它不可用。
+
+### 2. 改了什么
+
+- `foldedToolPatterns` 去掉 `agents@subagent` / `agents@subagent_fork`（11 → 9 项）。
+- **新增代码层硬保护** `DEFAULT_NEVER_FOLD_TOOL_PATTERNS = ['subagent', 'subagent_fork']`
+  （`presets/qingyu/paging.mjs`）。`partitionTools()` / `withheldToolNames()` /
+  `describeFold()` 都先过硬保护、再看模式：**把这两个工具重新写进折叠清单也不会被折走**。
+  按**工具名**匹配（不是按 pattern 匹配），所以 `agents@subagent*` 这种前缀写法同样被拦住。
+- 配套新增配置键 `neverFoldToolPatterns`：部署**只能加**名字，不能减 —— 加进来的名字
+  与内置的取并集，所以传 `[]` 也不会把内置那两个放开。
+- 保留在折叠里的编排工具：`list_agents` / `send_message` / `wait_agent` /
+  `list_subagent_models`。它们是**配合**一次派工，不是**发起**一次派工。
+- `a2a_call` / `sidebar_open` / `create_worktree` / `read_image` / `working_directory`
+  不动（R3）。
+
+### 3. 为什么保护必须在代码里
+
+折叠成员是**测量结果**，档案更新就要重跑。`subagent` 在新档案上仍会排到成本表最前面，
+「这次记得别写进去」是记忆，不是约束；一次重跑就把它折回来。所以豁免放在
+**分区发生的地方**（`partitionTools`），而不是放在一份需要人记得维护的配置清单里。
+
+### 4. 实测（隔离环境，改前/改后各一次，同一 profile 同一任务）
+
+| 项 | 改前（0.4.3） | 改后（0.4.4） |
+|---|---|---|
+| 工具数 | 16 | **18** |
+| `tools` 段字符 | 11,791 | 15,676 |
+| `tools` 段 token（tok4） | 2,952 | **3,923**（+971，需求书预估 +400~600，实际偏多，见报告） |
+| 首请求 prompt token | 3,943 | 4,796 |
+| `subagent` 在工具面 | ❌ | ✅ |
+| `subagent_fork` 在工具面 | ❌ | ✅ |
+| `a2a_call` 在工具面 | ❌ | ❌（折叠仍在工作） |
+
+`subagent` + `subagent_fork` 两份定义实测 977 tok4（539 + 438），比预估的 400~600 高，
+因为 `subagent` 的定义里带 `modelSelection` / `modelDiscovery` 的参数表。
+
+### 5. 未做的事
+
+- 只改源仓，**未部署**（主控统一部署到本机 + 240）。
+- `lib/index.js` 的 host half **未改**：NEVER_FOLD 完全落在预设侧 `paging.mjs`，
+  host half 只负责把 profile 的 `pagedToolPatterns` 换掉，与豁免逻辑无交集。
+- `pagedToolPatterns` **未改**（那是部署侧覆盖的 key）。
+
+## v0.4.3
+
+**首请求工具定义从 27 个工具 / 5,381 token 降到 16 个 / 2,952 token（-45.1%），
+首请求 `inputTokens` 从 6,200 降到 3,687（-40.5%）。一行 row 没删，核心六件套全resident。**
+
+### 1. 改了什么
+
+新增 `foldedToolPatterns` 这一个配置键，把 11 个「定义重、几乎不调用」的工具折进
+`tool_activate` 分页：`subagent` / `subagent_fork` / `list_agents` / `send_message` /
+`wait_agent` / `list_subagent_models`（namespace `agents`）、`a2a_call`（`a2a`）、
+`sidebar_open` / `create_worktree` / `read_image` / `working_directory`（`misc`）。
+
+折叠 ≠ 删除：`tool_activate` 仍常驻，激活后工具回到线上（实测 C1 见报告）。
+
+### 2. 为什么要新开一个键，而不是往 `pagedToolPatterns` 里加
+
+`pagedToolPatterns` 是**部署**设置。本机 web profile 就在
+`~/.dsh/profiles/web/cordis.patch.yml` 里显式传了它自己那 7 个族，而
+`applyPresetOverrides`（`lib/index.js`）对 profile 值的处理是**整体替换**。
+折叠项如果写进那个键，在这台机器上会被 profile 的列表直接覆盖掉——**一行都不会生效**，
+而且不会有任何报错。这是本轮实测踩到的坑，所以折叠单独一个键（`foldedToolPatterns`），
+两键在 `paging.mjs` 里取并集：
+
+| 键 | 归谁 | profile 可覆盖 | 作用 |
+|---|---|---|---|
+| `pagedToolPatterns` | 部署 | ✅（整体替换） | MCP 桥 + 部署自己扇出的插件族 |
+| `foldedToolPatterns` | 本预设 | ❌（没有 profile 键写它） | 本预设的成本折叠 |
+
+`pagedToolPatterns: []` 仍是「关掉分页」的语义（host half 那时会 disable 整行），
+此时折叠也一并不生效——显式要关就真关。
+
+### 3. 判据（可复算，不是凭感觉）
+
+工具被折叠的条件是**同时**满足：定义占用 `>= 90` token、**不到 10% 的会话调用过它**、
+且不是 `bash`/`read`/`write`/`edit`/`grep`/`glob`。数据来自本机 170 个 `qingyu` 会话档案
+（`runs/prefixslim/outputs/a3-before.json`，逐工具给了 chars/tok4/tok3 原始列）。
+
+`tool_activate` 永不折叠——它是「出页」的把手，折了就没有回来的路。
+
+### 4. `tool_activate` 描述里带上折叠清单
+
+折叠把工具从线上和生成的 SDK 里一起拿走，模型不主动去猜就发现不了，等于删掉。
+所以注册时把「哪些 namespace 里有哪些工具」直接写进 `tool_activate` 的 description
+（约 90 token，一次付清，换回 2,400+ token）。
+
+### 5. 未做的事 / 已知边界
+
+- 只改源仓，**未部署**。`~/.dsh/profiles/*/node_modules` 下的拷贝需要主控刷新并重启 dsh-web。
+- `run_code` 不能进任何 pattern：`tools.restrict()` 对它是硬拒绝（harness 保留名）。
+- 前缀族（`mcp__*`）的成员是运行时才知道的，不进 `tool_activate` 的静态清单；
+  传错 namespace 时错误信息会列出当前真实可用的那些。
+- 折叠后 `subagent` 系工具要先 `tool_activate agents` 才能用。青羽的派工链路依赖它，
+  所以**折叠省的是常驻成本，不是首次派工的延迟**：一条要派工的任务会多一次激活调用。
+
+## v0.4.2
+
+**补齐被 Web bundle 在 host scope 关掉、而本预设一直没声明的 9 个顶层 row（含 4 个组内叶子行），
+修掉一句让它们看起来"本来就有"的错误注释。**
+
+### 1. 根因：预设是会话工具面的成员清单
+
+`@deepseek-ai/dsh-web-app/cordis.patch.yml` 在 host scope 把整个 agent plane 关掉
+（22 个 `disabled: true` 的 row），交给各会话预设自己声明。本预设此前只声明了 shell、
+文件、指令、派工四族，其余全部缺失——用户在 web 会话里**没有 `todo_write`**，这只是最先被注意到的一个。
+
+本文件头部与 README「它故意不做什么」都写着「shell、文件工具、job 控制、skill、goal、plan 模式、
+压缩、子代理、todo、ask-user、web 工具都由 host 组合全局挂载」。**那句话在 web profile 下不成立**，
+和 v0.3.3 修 `tool-fs` / `read_image` 踩的是同一个坑。
+
+### 2. 补了哪些（9 个顶层 row，11 个叶子行）
+
+| 新增 row | 挂的包 | 效果 |
+|---|---|---|
+| `tool-jobs` | `dsh-tool-jobs` | `job_output` / `job_kill` 等作业控制（注册表仍在 host plane） |
+| `skill-filesystem` | `dsh-skill-filesystem` | 技能本地发现（注册表 `skill` 仍在 host plane） |
+| `tool-skill` | `dsh-tool-skill` | 技能目录 + 加载器 |
+| `command-goal` | `dsh-command-goal` | `/goal` 命令 |
+| `tool-goal` | `dsh-tool-goal` | 目标工具 |
+| `planning`（组）→ `plan-mode` | `dsh-plan-mode` | plan 模式。**必须** `isolate.planMode`，它是 Cordis 服务 |
+| `compaction`（组）→ `compaction-basic` / `command-compact` / `tool-result-pruner` | 对应三包 | 上下文压缩。两个是服务，**必须** `isolate.compaction` + `isolate.toolResultPruner` |
+| `tool-todo` | `dsh-tool-todo` | **`todo_write`** —— 用户报的现象 |
+| `tool-web` | `dsh-tool-web` | `web_fetch` / `web_search` |
+
+所有新增行的 `config` 与官方 `ptc.patch.yml` 同名 row 逐字一致（官方无 config 的，这里也不加）。
+`plan-mode` 的 `section` 原文照抄官方——`prompt.mjs` 保留 `plan:policy` 段落，没有它 plan 模式只有状态没有规则。
+
+### 3. 为什么不补
+
+推导口径：`host 禁用清单 ∩ liangshen 声明 − 青羽改前声明` = **13 项**。上面补了 11 项，
+剩下 2 项不补：
+
+| row | 不补的理由 |
+|---|---|
+| `workflow-ptc`、`tool-workflow` | 并行工作流引擎，不是单层派工。本预设的 `delegation` 已覆盖 `subagent` / `subagent_fork` 两条路径；官方 `ptc` 预设对这两行也是显式 `disabled: true`（只有 `standard` 挂），说明"要不要并行工作流"本就是预设可选能力，不是缺省必备 |
+
+差集之外还有一类候选：官方预设声明过、但本预设同样不要的行（它们不在差集里，
+因为 liangshen 也没声明，但会被"官方有我们是不是也该有"追问，一并说明）：
+
+| row | 不补的理由 |
+|---|---|
+| `time-context`、`tool-schedule` | host 层**压根没有**这两行（absent，不是 disabled）——它们是"只有预设才会挂"的行。声明 = 新增两项能力（时间段落 + 提醒工具），与本预设的极简取向冲突 |
+| `present`、`tool-office`、`tool-ask-user` | 同为预设专属行，本模式有意不用：不做 artifact 渲染 / Office 文档 / 提问交互 |
+| `tool-plugin-manager`、`tool-plugin-market` | 插件管理工具面。属宿主管理职责，不该进会话工具面；官方 `ptc` 对两者都显式 `disabled: true` |
+
+liangshen 还有一批部署专属自有行，本预设不认领（也不是差集成员，供对照）：
+`fact-ledger` / `subagent-routes` / `dispatch-guard` / `tool-catalog` / `tool-activate` /
+`working-context` / `minimal-prompt`（自带 `.mjs` 实现），以及 `str-replace-editor`、
+`tool-ralph`、`tool-subagent-codex`、`tool-subagent-claude-code`（前者的编辑器功能已由
+`tool-fs` 的 `edit` 覆盖，后三者依赖本机未安装的 provider）。
+
+### 4. 文档
+
+- `agent.cordis.yml` 头部改成讲清机制（host 关哪些、预设必须声明哪些），并列出"仍然故意不声明"的名单与理由。
+- `README.md`「它故意不做什么」同步改写，删掉"由 host 全局挂载"的错误论断；「它做什么」表补 5 行。
+
+### 5. 已知副作用：`maxConsecutiveWakes` 收口会失效
+
+`tool-jobs` 行的 `config` 与官方 `ptc` 一致（空），**这是有意的**——`maxConsecutiveWakes`
+是部署策略不是预设策略。但有个真实后果：
+
+本机 web profile 的 `cordis.patch.yml` 在 **host 的** `tool-jobs` 行上设了
+`maxConsecutiveWakes: 1`（turn 预算护栏）。该行被 Web bundle `disabled: true` 之后，
+**它的 config 永远到不了插件**；本预设新挂的这行又不带 config，于是会话里的作业唤醒
+**没有上限**。
+
+`lib/index.js` 的 `applyPresetOverrides` 没有为这行开覆盖键，所以本版**不在预设里硬编码**这个值。
+需要保留该护栏的部署，请在自建分支里给这行加 `config.maxConsecutiveWakes`，或等一个明确的配置键。
+
+### 6. 未做的事
+
+只改源仓。部署到 `~/.dsh/profiles/web/node_modules/dsh-agent-preset-qingyu` 与重启
+dsh-web 由主控安排——`file:` / `github:` 依赖装的是**拷贝**，不改副本不生效。
+
 ## v0.4.1
 
 **修 1 个红测试的根因（`displayPath` 语义偏离宿主）+ 1 处数组别名泄漏。**
