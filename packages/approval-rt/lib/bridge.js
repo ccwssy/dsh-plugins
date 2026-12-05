@@ -1,0 +1,155 @@
+/**
+ * `approval/request` 的接管点 —— 本插件唯一改变宿主行为的地方。
+ *
+ * 官方机制（`dsh-user-approval/lib/index.js:197-214`）：`decide()` 跑一条
+ * waterfall，任何监听器返回一个 outcome 就占住决策位；没人接管则落到
+ * 兜底 `() => 'unavailable'`。桌面版另有一个 Web UI 监听器
+ * （`dsh-client-ui-approval`），它把请求挂到界面上**等人点**——无人值守时
+ * 就永久停在 `approval/asked`，这正是需求书 §1.2 描述的死锁。
+ *
+ * 本模块的解法是**抢在最前、但同时把链放下去**：
+ *
+ *   ```
+ *   our listener (prepend, 最外层)
+ *     ├─ next()  ──> UI / ACP / SDK 照常拿到请求（R4：人工点击仍是合法路径）
+ *     └─ 发快照给主控 ──> 主控回填 allowed-once / rejected
+ *   谁先给出**决定**谁赢；超时兜底判 rejected（R3）。
+ *   ```
+ *
+ * 关键判据是 {@link DOWNSTREAM_DECISIONS}：`unavailable` **不算**决定。
+ * 无头进程里下游立刻返回 unavailable（没有 UI 应答者），如果把 unavailable
+ * 当结果就轮不到主控开口了。
+ *
+ * @author 小鱼2
+ */
+import { PendingApprovals, describeRequest } from './pending.js';
+
+/**
+ * 一次转发的完整生命周期产物，供上层做日志与健康检查。
+ *
+ * @param options.pending - 登记表。
+ * @param options.logger - 日志接收者。
+ * @param options.onPending - `(snapshot) => void`，新待决时的旁路观察（可选）。
+ * @returns `{ listener, lastError }`；`listener` 直接交给 `ctx.on`。
+ */
+export function createApprovalRelay(options = {}) {
+    const pending = options.pending;
+    if (!(pending instanceof PendingApprovals) && typeof pending?.open !== 'function') {
+        throw new Error('createApprovalRelay needs a pending registry');
+    }
+    const logger = options.logger ?? console;
+    const onPending = typeof options.onPending === 'function' ? options.onPending : null;
+    const state = { forwarded: 0, settledByDownstream: 0, lastError: null };
+
+    /**
+     * waterfall 监听器。
+     *
+     * 刻意写成普通函数（不是箭头函数）：cordis 会把它 bind 到受作用域限制的
+     * 载体上，`this` 与请求的 agent 作用域有关，改成箭头函数会丢掉这层绑定。
+     *
+     * @param request - `approval/request` 的 req。
+     * @param next - waterfall 的下一环。
+     * @returns 一个合法 outcome。
+     */
+    function listener(request, next) {
+        const record = pending.open(request);
+        state.forwarded += 1;
+        if (onPending !== null) {
+            try {
+                onPending(describeRequest(record));
+            } catch (error) {
+                warn('onPending failed: ' + String(error?.message ?? error));
+            }
+        }
+
+        // 先把链条放下去：UI / ACP / SDK 必须照常收到这条请求。
+        // 下游抛错不改变本插件的行为——错误由官方 decide() 的 catch 归一成
+        // unavailable，这里只保证自己不被它带崩。
+        let downstream;
+        try {
+            downstream = Promise.resolve().then(() => next());
+        } catch (error) {
+            downstream = Promise.reject(error);
+        }
+        downstream.then(
+            (value) => {
+                if (!PendingApprovals.isDecision(value)) return;
+                state.settledByDownstream += 1;
+                pending.settle(record.id, value, 'downstream');
+            },
+            (error) => {
+                state.lastError = String(error?.message ?? error);
+                warn(`downstream answerer threw for ${record.id}: ` + state.lastError + ' (waiting for master/timeout)');
+            },
+        );
+
+        // 唯一出口：记录被某条路径推到终态后 resolve。
+        // 三条路径 —— 主控回填 / 下游作答 / 超时兜底 —— 都会走到这里。
+        return record.promise;
+    }
+
+    function warn(message) {
+        try {
+            logger?.warn?.('dsh-approval-rt: ' + message);
+        } catch {
+            // 日志不能影响审批
+        }
+    }
+
+    return { listener, state, pending };
+}
+
+/**
+ * 把监听器挂到宿主上下文上。
+ *
+ * `prepend: true` 是必须的：waterfall 外层先执行，不抢占外层就只能排在
+ * UI 应答者后面，而后者永不返回，本插件永远轮不到（正是要修的那个死锁）。
+ *
+ * @param options.ctx - cordis 上下文（需要 `ctx.on`）。
+ * @param options.pending - 登记表。
+ * @param options.logger - 日志接收者。
+ * @returns `{ dispose, state }`。
+ */
+export function mountApprovalRelay(options = {}) {
+    const ctx = options.ctx;
+    if (typeof ctx?.on !== 'function') throw new Error('mountApprovalRelay needs ctx.on');
+    const relay = createApprovalRelay(options);
+    const dispose = ctx.on('approval/request', relay.listener, { prepend: true });
+    return { dispose, state: relay.state, relay };
+}
+
+/**
+ * 推送请求快照给主控（`notifyUrl`）。
+ *
+ * 失败**不重试也不抛**：这条通路只是「通知」，主控随时可以主动拉取
+ * `GET /approvals`。为一条通知去重试，反而会把审批本身拖慢。
+ *
+ * @param options.url - 目标地址；空串表示不推送。
+ * @param options.timeoutMs - 单次超时。
+ * @param options.logger - 日志接收者。
+ * @returns `async (snapshot) => boolean`，是否送达。
+ */
+export function createNotifier(options = {}) {
+    const url = typeof options.url === 'string' ? options.url.trim() : '';
+    const timeoutMs = Number.isInteger(options.timeoutMs) ? options.timeoutMs : 5000;
+    const logger = options.logger ?? console;
+    if (url === '') return async () => false;
+    return async function notify(snapshot) {
+        try {
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ event: 'approval/request', approval: snapshot }),
+                signal: AbortSignal.timeout(timeoutMs),
+            });
+            if (!response.ok) {
+                logger?.warn?.('dsh-approval-rt: notify answered HTTP ' + response.status);
+                return false;
+            }
+            return true;
+        } catch (error) {
+            logger?.warn?.('dsh-approval-rt: notify failed: ' + String(error?.message ?? error));
+            return false;
+        }
+    };
+}

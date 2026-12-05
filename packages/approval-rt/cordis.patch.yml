@@ -1,0 +1,27 @@
+# dsh-approval-rt bundle patch：向 profile 插入本插件。
+#
+# **默认不启用监听**（listenPort: 0）。这是刻意的：
+# 没有回填通道时本插件完全不接管 `approval/request`，宿主行为与装之前
+# 逐字一致（需求书 R4）。要真正使用，必须在 profile 的 patch 里显式写
+# `listenPort` 与 token，见 README.md「怎么配」。
+#
+# 反向写法（装了就生效、只是没配好）是很危险的默认值：那会把原本
+# 「立即 unavailable」的明确失败，拖成一次等满超时的假挂起。
+- insert:
+    - id: dsh-approval-rt
+      name: 'dsh-approval-rt'
+      config:
+        enabled: true
+        # 0 = 不启动监听（不接管审批）。改成一个真实端口才启用。
+        listenPort: 0
+        listenHost: '0.0.0.0'
+        # token 优先读这里，留空则读 tokenEnv 指向的环境变量。
+        # 空 token 时监听不会启动（fail closed）。
+        token: ''
+        tokenEnv: 'DSH_APPROVAL_RT_TOKEN'
+        # 主控不回应时的兜底时长：到点判 rejected，turn 自己收尾。
+        timeoutMs: 120000
+        # 终态记录保留时长：用于区分「过期回填」与「未知请求」。
+        retentionMs: 600000
+        # 可选：新待决时 POST 到这个地址（只是通知，主控仍可主动 GET /approvals 拉取）。
+        notifyUrl: ''
