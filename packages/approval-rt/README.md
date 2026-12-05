@@ -25,10 +25,28 @@
 关键判据：`unavailable` **不算决定**。无头进程里下游立刻返回 unavailable
 （没有 UI 应答者），把它当结果就轮不到主控开口了。
 
+## 0.2.0：零新增端口
+
+0.1.0 自开一个监听（`listenPort`，README 示例 19913）。用户否决了那个设计 ——
+「为什么要开那么多端口」。0.2.0 把审批面挂到 `dsh-web-submit` 已经开着的
+独立监听（默认 19912）上，作为它的**第二个路由前缀**：
+
+| 项 | 0.1.0 | 0.2.0 |
+|---|---|---|
+| 端口 | 自开一个（19913 之类） | **没有新增**，用 19912 |
+| 鉴权 | 本插件自己的 Bearer 校验 | **同一份** `authorizeRequest`（宿主实现） |
+| 伪造闸 | 本插件自己的 `rejectForgedRequest` | **同一份**（宿主实现） |
+| 路由实现 | 本插件的 `server.js` | 宿主 `approvals-host.js`；本插件只挂登记表 |
+| 配置 | `listenHost`/`listenPort`/`token`/`tokenEnv` | 全部删除 |
+
+为什么不能由本插件自己往宿主的监听上加路由：那台监听的 `routes` 数组是
+`startA2AServer()` 的闭包局部变量，外部拿不到。所以挂载点由 web-submit 用
+cordis 服务 `webSubmitApprovals` 暴露，本插件 `inject` 它并 `mount()` 自己的
+登记表 —— 路由归宿主，审批状态归本插件。
+
 ## 怎么配
 
-**默认不启用**（`listenPort: 0`）。没有回填通道时插件完全不接管审批，
-宿主行为与装之前逐字一致。
+前提：`dsh-web-submit` 的独立监听在跑（`a2aListenPort` ≠ 0 且 token 非空）。
 
 在 profile 的 `cordis.patch.yml` 里：
 
@@ -37,36 +55,33 @@
   name: 'dsh-approval-rt'
   config:
     enabled: true
-    listenPort: 19913          # 0 = 关闭；改成一个真实端口才启用
-    listenHost: '0.0.0.0'
-    token: ''                  # 留空则读 tokenEnv
-    tokenEnv: 'DSH_APPROVAL_RT_TOKEN'
-    timeoutMs: 120000          # 主控不回应时的兜底时长
-    retentionMs: 600000        # 终态记录保留时长
-    notifyUrl: ''              # 可选：新待决时 POST 到这个地址
+    serviceName: 'webSubmitApprovals'  # 与 web-submit 一致，一般不用改
+    timeoutMs: 120000                  # 主控不回应时的兜底时长
+    retentionMs: 600000                # 终态记录保留时长
+    notifyUrl: ''                      # 可选：新待决时 POST 到这个地址
 ```
 
 | 字段 | 默认值 | 单位 | 含义 |
 |---|---|---|---|
 | `enabled` | `true` | — | 总开关 |
-| `listenPort` | `0` | — | **0 = 不启动监听**（此时不接管审批） |
-| `listenHost` | `0.0.0.0` | — | 绑定地址 |
-| `token` | `''` | — | Bearer token；留空则读 `tokenEnv` |
-| `tokenEnv` | `DSH_APPROVAL_RT_TOKEN` | — | token 环境变量名 |
+| `serviceName` | `webSubmitApprovals` | — | 宿主挂载点的 cordis 服务名 |
 | `timeoutMs` | `120000` | **毫秒** | 主控不回应时的兜底时长（1000–3600000） |
 | `retentionMs` | `600000` | **毫秒** | 终态保留时长，用于区分「过期回填」与「未知请求」 |
 | `notifyUrl` | `''` | — | 可选：新待决时 POST 的地址（只是通知） |
 | `notifyTimeoutMs` | `5000` | 毫秒 | 通知单次超时 |
 | `publicUrl` | `''` | — | 对外展示用的地址（可选） |
 
-**没有 token 时监听不会启动**（fail closed）。
+**宿主监听没起来时本插件不接管**（fail closed，见下节）。
 
 ## 主控怎么用
+
+端点全部落在 web-submit 那台监听的 `/approvals` 前缀下，**token 就是那台
+监听的 `a2aToken` / `DSH_A2A_TOKEN`**，不是另一把。
 
 ### 1. 看待决请求
 
 ```bash
-curl -H "Authorization: Bearer <token>" http://<host>:19913/approvals
+curl -H "Authorization: Bearer <a2aToken>" http://<host>:19912/approvals
 ```
 
 ```json
@@ -98,15 +113,23 @@ curl -H "Authorization: Bearer <token>" http://<host>:19913/approvals
 
 ```bash
 # 允许一次
-curl -X POST -H "Authorization: Bearer <token>" -H 'content-type: application/json' \
+curl -X POST -H "Authorization: Bearer <a2aToken>" -H 'content-type: application/json' \
   -d '{"id":"6de9e94d-…","outcome":"allowed-once"}' \
-  http://<host>:19913/approvals/decide
+  http://<host>:19912/approvals/decide
 
 # 拒绝
 curl -X POST … -d '{"id":"6de9e94d-…","outcome":"rejected"}' …
 ```
 
-### 3. 判读错误
+### 3. 探活（免鉴权）
+
+```bash
+curl http://<host>:19912/approvals/health
+```
+
+只回活性与挂载状态，不含任何待决 id / 会话 id / 工具名。
+
+### 4. 判读错误
 
 | HTTP | `error.code` | 含义 |
 |---|---|---|
@@ -123,29 +146,40 @@ curl -X POST … -d '{"id":"6de9e94d-…","outcome":"rejected"}' …
 
 ## 安全边界
 
-- 监听面只暴露 `/approvals` 前缀，其余路径一律 404 —— 这个端口上没有 Web UI，也没有 `/x` 家族。
+- 端口上只有两个前缀：`/a2a/*` 与 `/approvals/*`，其余一律 404。
+- 鉴权与伪造闸**没有第二份实现**：两条前缀走的是同一段代码（宿主的
+  `authorizeRequest` 与 `rejectForgedRequest`）。
 - Bearer token 常数时间比较；**token 为空时这个面关闭**（不是敞开）。
-- 另拒浏览器伪造：要求 JSON content-type，并拒绝跨源 `Origin` / 跨站 `Sec-Fetch-Site`（CORS 简单请求不带预检也带不上 token）。
-- `/approvals/health` 不鉴权，但只回进程活性与端口，不含会话或审批内容。
+- `/approvals/health` 不鉴权，但只回进程活性与挂载状态，不含会话或审批内容。
 
 ## 兼容性
 
 | 场景 | 行为 |
 |---|---|
-| 没装本插件 | 与改动前逐字一致 |
-| 装了但 `listenPort: 0` 或无 token | **不接管**审批，与没装一致 |
+| 没装本插件 | 与改动前逐字一致；`/approvals/*` 一律 404 |
+| 装了但宿主监听没起来 | **不接管**审批，与没装一致，`/approvals/*` 一律 404 |
 | 桌面版有人用 | UI 弹窗照常工作，人工点击与主控回填谁先到谁赢 |
 | `danger-full-access` 预设 | 本来就不产生审批，零变化 |
+| `/a2a` 现有调用方 | 行为、字段、鉴权逐字不变 |
+
+## 跨平台
+
+本包零平台耦合：没有盘符、没有 `/tmp` 字面量、没有 `process.platform`、
+不用字符串拼路径。Windows 与 Linux 走同一份代码，测试用
+`os.tmpdir()` / `path.join`（本包的测试根本不需要临时目录）。
 
 ## 测试
 
 ```bash
-npm test        # 61 项单测
+npm test        # node --test test/
 ```
 
-单测覆盖登记表幂等性、id 解析、超时兜底、HTTP 鉴权与伪造闸；
-真实栈验证（真 `ApprovalService` + 真 `SandboxedFileSystem`）见交付报告。
+覆盖：待决表幂等性、id 解析、超时兜底、`/approvals` 状态码口径（404 vs 409）、
+挂载判据（没有回填通道就不接管）。真接线的端到端测试在
+`dsh-web-submit/approvals-host.test.mjs`（那里才拥有那台监听）。
 
 ## 依赖
 
-零运行时依赖。`Config` 手写 Standard Schema，不引 schemastery。
+- 运行时零依赖。`Config` 手写 Standard Schema，不引 schemastery。
+- **运行期需要 `dsh-web-submit` 提供 `webSubmitApprovals` 服务**（`inject`），
+  所以两者必须同时装、且 web-submit 的独立监听要开着。

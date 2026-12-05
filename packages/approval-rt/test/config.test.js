@@ -1,5 +1,9 @@
 /**
- * 配置与挂载判据单测 —— 锁死 R4（不装/没配时行为不变）。
+ * 配置与「要不要接管」判据单测 —— 锁死 R4（装而未启用时行为不变）。
+ *
+ * 0.2.0 起配置里没有端口也没有 token：审批面挂在 `dsh-web-submit` 的监听上，
+ * 于是「有没有回填通道」这个问题改由宿主回答（`host.available()`），
+ * 本包只负责拿到那个答案后决定要不要接管 `approval/request`。
  *
  * @author 小鱼2
  */
@@ -8,37 +12,42 @@ import assert from 'node:assert/strict';
 import {
     Config,
     DEFAULT_CONFIG,
-    hasTransport,
-    normalizePort,
+    normalizeName,
     normalizeRange,
     normalizeUrl,
     resolveConfig,
-    resolveToken,
 } from '../lib/config.js';
 
-test('默认配置：监听关闭、超时 120s、终态保留 10min', () => {
-    assert.equal(DEFAULT_CONFIG.listenPort, 0);
+test('默认配置：超时 120s、终态保留 10min、服务名固定', () => {
     assert.equal(DEFAULT_CONFIG.timeoutMs, 120000);
     assert.equal(DEFAULT_CONFIG.retentionMs, 600000);
-    assert.equal(DEFAULT_CONFIG.tokenEnv, 'DSH_APPROVAL_RT_TOKEN');
+    assert.equal(DEFAULT_CONFIG.serviceName, 'webSubmitApprovals');
+    assert.equal(DEFAULT_CONFIG.enabled, true);
+});
+
+test('0.2.0 起配置里不再有端口与 token 字段（自开监听已退役）', () => {
+    for (const key of ['listenPort', 'listenHost', 'token', 'tokenEnv']) {
+        assert.equal(key in DEFAULT_CONFIG, false, key + ' 必须随 0.1.0 一起删除');
+        assert.equal(key in resolveConfig({ listenPort: 19913, token: 'x' }), false, key + ' 不许被归一化进来');
+    }
 });
 
 test('resolveConfig 对空/垃圾输入回退默认值', () => {
     for (const input of [undefined, null, {}, 'x', 42]) {
         const resolved = resolveConfig(input);
-        assert.equal(resolved.listenPort, 0);
         assert.equal(resolved.timeoutMs, 120000);
         assert.equal(resolved.enabled, true);
+        assert.equal(resolved.serviceName, 'webSubmitApprovals');
     }
 });
 
-test('normalizePort 只接受 0..65535 的整数', () => {
-    assert.equal(normalizePort(19913), 19913);
-    assert.equal(normalizePort(0), 0);
-    assert.equal(normalizePort(-1), 0);
-    assert.equal(normalizePort(70000), 0);
-    assert.equal(normalizePort(12.5), 0);
-    assert.equal(normalizePort('8080'), 0);
+test('normalizeName 只收合法标识符，其余回退默认（服务名写错会静默不工作）', () => {
+    assert.equal(normalizeName('webSubmitApprovals', 'fallback'), 'webSubmitApprovals');
+    assert.equal(normalizeName('  x_1 ', 'fallback'), 'x_1');
+    assert.equal(normalizeName('has-dash', 'fallback'), 'fallback');
+    assert.equal(normalizeName('1abc', 'fallback'), 'fallback');
+    assert.equal(normalizeName(42, 'fallback'), 'fallback');
+    assert.equal(normalizeName('', 'fallback'), 'fallback');
 });
 
 test('normalizeRange 越界与非数字回退默认值', () => {
@@ -57,32 +66,17 @@ test('normalizeUrl 接受空串与 http(s)，其余抛错（静默忽略等于�
     assert.throws(() => normalizeUrl('ftp://example.test/'), /http\/https/);
 });
 
-test('resolveToken：配置优先，其次环境变量，都没有则为空', () => {
-    const base = resolveConfig({ listenPort: 19913 });
-    assert.equal(resolveToken(base, {}), '');
-    assert.equal(resolveToken(base, { DSH_APPROVAL_RT_TOKEN: 'from-env' }), 'from-env');
-    const withToken = resolveConfig({ listenPort: 19913, token: 'from-config' });
-    assert.equal(resolveToken(withToken, { DSH_APPROVAL_RT_TOKEN: 'from-env' }), 'from-config');
-});
-
-test('R4：没有监听端口 = 无回填通道 = 不接管', () => {
-    assert.equal(hasTransport(resolveConfig({}), { DSH_APPROVAL_RT_TOKEN: 'x' }), false);
-    assert.equal(hasTransport(resolveConfig({ listenPort: 19913 }), {}), false, '没有 token 也不接管');
-    assert.equal(hasTransport(resolveConfig({ listenPort: 19913 }), { DSH_APPROVAL_RT_TOKEN: 'x' }), true);
-    assert.equal(hasTransport(resolveConfig({ enabled: false, listenPort: 19913, token: 't' }), {}), false);
-});
-
 test('Config 校验：类型错误给出 issues，正确输入给出归一化值', () => {
-    const badPort = Config['~standard'].validate({ listenPort: 99999 });
-    assert.ok(Array.isArray(badPort.issues));
     const badTimeout = Config['~standard'].validate({ timeoutMs: 1 });
     assert.ok(Array.isArray(badTimeout.issues));
     const badEnabled = Config['~standard'].validate({ enabled: 'yes' });
     assert.ok(Array.isArray(badEnabled.issues));
     const badUrl = Config['~standard'].validate({ notifyUrl: 'nope' });
     assert.ok(Array.isArray(badUrl.issues));
-    const good = Config['~standard'].validate({ listenPort: 19913, timeoutMs: 30000 });
+    const badService = Config['~standard'].validate({ serviceName: 'has-dash' });
+    assert.ok(Array.isArray(badService.issues));
+    const good = Config['~standard'].validate({ timeoutMs: 30000 });
     assert.equal(good.issues, undefined);
-    assert.equal(good.value.listenPort, 19913);
     assert.equal(good.value.timeoutMs, 30000);
+    assert.equal(good.value.serviceName, 'webSubmitApprovals');
 });

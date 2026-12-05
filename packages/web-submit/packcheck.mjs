@@ -17,6 +17,7 @@ const REQUIRED = [
   "a2a.js",
   "a2a-server.js",
   "a2a-tool.js",
+  "approvals-host.js",
   "client.js",
   "cordis.patch.yml",
   "platform/index.js",
