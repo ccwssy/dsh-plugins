@@ -1,24 +1,25 @@
 # dsh-approval-rt bundle patch：向 profile 插入本插件。
 #
-# **默认不启用监听**（listenPort: 0）。这是刻意的：
-# 没有回填通道时本插件完全不接管 `approval/request`，宿主行为与装之前
-# 逐字一致（需求书 R4）。要真正使用，必须在 profile 的 patch 里显式写
-# `listenPort` 与 token，见 README.md「怎么配」。
+# **0.2.0 起没有监听端口也没有 token。** 审批面挂在 `dsh-web-submit` 的独立
+# 监听（默认 19912）上，作为它的 `/approvals` 前缀 —— 端口、Bearer token、
+# 伪造闸全部复用那一份（需求书 R1/R2）。
 #
-# 反向写法（装了就生效、只是没配好）是很危险的默认值：那会把原本
-# 「立即 unavailable」的明确失败，拖成一次等满超时的假挂起。
+# 因此本插件要真正生效，**前提是 web-submit 的独立监听在跑**：
+#
+#   - `dsh-web-submit` 的 `a2aListenPort` ≠ 0；
+#   - 且 `a2aToken` / `DSH_A2A_TOKEN` 非空（那台监听本来就 fail closed）。
+#
+# 监听没起来时本插件**完全不接管** `approval/request`，宿主行为与装之前
+# 逐字一致（R4）。判据由宿主回答（`webSubmitApprovals.available()`），
+# 不在这里配。
 - insert:
     - id: dsh-approval-rt
       name: 'dsh-approval-rt'
       config:
         enabled: true
-        # 0 = 不启动监听（不接管审批）。改成一个真实端口才启用。
-        listenPort: 0
-        listenHost: '0.0.0.0'
-        # token 优先读这里，留空则读 tokenEnv 指向的环境变量。
-        # 空 token 时监听不会启动（fail closed）。
-        token: ''
-        tokenEnv: 'DSH_APPROVAL_RT_TOKEN'
+        # 宿主暴露审批面挂载点用的 cordis 服务名。与 web-submit 的
+        # APPROVALS_SERVICE_NAME 保持一致，改这里必须同时改那边。
+        serviceName: 'webSubmitApprovals'
         # 主控不回应时的兜底时长：到点判 rejected，turn 自己收尾。
         timeoutMs: 120000
         # 终态记录保留时长：用于区分「过期回填」与「未知请求」。

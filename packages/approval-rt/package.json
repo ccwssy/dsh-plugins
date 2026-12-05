@@ -1,7 +1,7 @@
 {
   "name": "dsh-approval-rt",
-  "version": "0.1.0",
-  "description": "审批回传：把 A2A 派工中途的越界提权请求转给主控，由主控经 HTTP 回填 allowed-once / rejected，无人回应时超时判拒绝，杜绝 approval/asked 永久挂死 · DeepSeek Harness plugin: route sandbox escalation approvals from an unattended session to a remote operator over HTTP, with a bounded timeout fallback.",
+  "version": "0.2.0",
+  "description": "审批回传：把 A2A 派工中途的越界提权请求转给主控，由主控经 dsh-web-submit 的既有监听（/approvals 前缀，零新增端口、同一份 token 与伪造闸）回填 allowed-once / rejected，无人回应时超时判拒绝，杜绝 approval/asked 永久挂死 · DeepSeek Harness plugin: route sandbox escalation approvals from an unattended session to a remote operator over the dsh-web-submit listener's /approvals prefix — no extra port, the same token and forgery gate — with a bounded timeout fallback.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -9,6 +9,7 @@
       "default": "./lib/index.js"
     },
     "./pending": "./lib/pending.js",
+    "./registry": "./lib/registry.js",
     "./server": "./lib/server.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",

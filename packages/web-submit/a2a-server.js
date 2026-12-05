@@ -15,8 +15,22 @@
  *    state machine, context stickiness, turn polling, SSE — already lives in
  *    `a2a.js`. This module calls `mountA2A()` and hands it a `register()` that
  *    attaches the route it builds onto this server instead of the host's.
- * 2. Nothing but A2A is reachable. Any path outside the prefix answers 404, so
- *    `/`, `/x/...` and the Web UI never exist on this port.
+ * 2. Nothing but the mounted prefixes is reachable. Any path outside them
+ *    answers 404, so `/`, `/x/...` and the Web UI never exist on this port.
+ *
+ * The second prefix — `/approvals` — is NOT implemented here. This file only
+ * recognises it and hands the request to the mount point `approvals-host.js`
+ * builds, which `dsh-approval-rt` attaches its pending table to. Two
+ * consequences worth stating up front:
+ *
+ *   - **no second port**: approvals ride this listener, which is the whole
+ *     point — an operator machine can already reach it;
+ *   - **no second gate**: the Bearer check and `rejectForgedRequest` below are
+ *     the very same functions that fence `/a2a`, evaluated once, before the
+ *     prefix is chosen. There is no approvals-specific authorization code.
+ *
+ * With nothing mounted the prefix does not exist at all: every
+ * `/approvals/...` path answers 404 exactly like any other unknown path.
  *
  * Authentication is a Bearer token (`config.a2aToken`, falling back to
  * `DSH_A2A_TOKEN`). Because the token — not the Host header — carries the
@@ -40,6 +54,7 @@
 import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { mountA2A, pluginVersion } from "./a2a.js";
+import { isApprovalsHealthPath, isApprovalsPath } from "./approvals-host.js";
 
 /** Path the health route answers on, relative to the A2A prefix. */
 const HEALTH_PATH = "health";
@@ -256,6 +271,9 @@ function normalizePrefix(prefix) {
  * @param options.deps    Capabilities owned by index.js — the very same object
  *   the host `/a2a` mount uses, except that `isLoopbackHost` is replaced here.
  * @param options.logger  Sink for warnings; defaults to console.
+ * @param options.approvals The `/approvals` mount point built by
+ *   `createApprovalsHost()`. When omitted the prefix is not recognised at all,
+ *   which is what keeps a plain install byte-for-byte unchanged.
  * @param options.listen  Test seam: inject a fake `createServer`/listen.
  * @returns {{close: () => Promise<void>, port: number, host: string, prefix: string}}
  * @throws When the port is taken, the token is missing, or `mountA2A` refuses
@@ -289,6 +307,15 @@ export function startA2AServer(options = {}) {
   }
 
   const deps = options.deps ?? {};
+
+  /**
+   * The `/approvals` mount point, or undefined when this build has none.
+   *
+   * Passed in by `index.js` (it owns the service the approvals plugin injects).
+   * When absent, the prefix is simply not recognised and every path outside
+   * `/a2a` keeps answering 404 exactly as before.
+   */
+  const approvals = options.approvals;
 
   /**
    * Route table handed to `mountA2A`. It asks for exactly one route today, but
@@ -389,9 +416,19 @@ export function startA2AServer(options = {}) {
       return;
     }
 
-    // --- anything outside the A2A prefix is not here, credentials or not --
+    // --- approvals liveness: same rule, same reason -----------------------
+    // Answered before the token gate so a monitor can ask "is the approvals
+    // prefix up?" without holding the secret. It carries mount state only —
+    // no pending id, no session id, no tool name.
+    if (approvals !== undefined && isApprovalsHealthPath(approvals, path)) {
+      sendJson(res, 200, approvals.healthBody());
+      return;
+    }
+
+    // --- anything outside the mounted prefixes is not here, token or not --
     const insidePrefix = path === prefix || path.startsWith(prefix + "/");
-    if (!insidePrefix) {
+    const insideApprovals = approvals !== undefined && isApprovalsPath(approvals, path);
+    if (!insidePrefix && !insideApprovals) {
       // Everything else — `/`, `/x/...`, the Web UI — is simply not here.
       sendJson(res, 404, { ok: false, error: "not found" });
       return;
@@ -421,6 +458,24 @@ export function startA2AServer(options = {}) {
     const forged = rejectForgedRequest(req);
     if (forged !== void 0) {
       sendJson(res, forged.status, { ok: false, error: forged.error });
+      return;
+    }
+
+    // --- approvals actions: same token, same forgery gate, one code path --
+    // Reached only after both gates above, so `/approvals` is fenced by the
+    // exact functions that fence `/a2a` — not by a copy of them.
+    if (insideApprovals) {
+      Promise.resolve()
+        .then(() => approvals.dispatch({ req, res, path, readBody: deps.readBody, sendJson }))
+        .catch((error) => {
+          warn("approvals " + path + " failed: " + String((error && error.message) || error));
+          try {
+            if (!res.headersSent) sendJson(res, 500, { ok: false, error: "internal error" });
+            else if (!res.writableEnded) res.end();
+          } catch {
+            // the socket is already gone
+          }
+        });
       return;
     }
 

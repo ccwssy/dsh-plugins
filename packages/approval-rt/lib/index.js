@@ -6,34 +6,50 @@
  * 桌面版的 Web UI 应答者只把请求挂在界面上等人点，无人值守时没人点。
  *
  * 本插件在 `approval/request` 上抢最外层（`prepend`），一边照常把链放下去
- * （人工点击仍是合法路径，R4），一边把请求快照推给主控；主控通过独立 HTTP
- * 监听回填 `allowed-once` / `rejected`。没人回应时按 `timeoutMs` 兜底判拒绝，
- * 保证 turn 一定收尾（R3）。
+ * （人工点击仍是合法路径，R4），一边把请求快照推给主控；主控通过
+ * **`dsh-web-submit` 的独立监听**（默认 19912）回填 `allowed-once` /
+ * `rejected`。没人回应时按 `timeoutMs` 兜底判拒绝，保证 turn 一定收尾（R3）。
  *
- * 未配置监听端口 / token 时**完全不接管**，宿主行为与装之前逐字一致（R4）。
+ * **0.2.0 起不再自开任何监听**（R1/R2）。审批面挂到 web-submit 已经开着的
+ * 那个监听上，作为它的 `/approvals` 前缀：
+ *
+ *   - 端口：没有新增，用的就是 19912；
+ *   - 鉴权：没有新增，用的就是那台监听的 Bearer token；
+ *   - 伪造闸：没有新增，用的就是那台监听的 `rejectForgedRequest`。
+ *
+ * 取挂载点靠 cordis 服务 `webSubmitApprovals`（由 web-submit `ctx.provide`）。
+ * **拿不到它就不接管审批** —— 没有回填通道却接管，会把宿主原本「立即
+ * unavailable」的明确失败拖成一次等满超时的假挂起（R4）。
  *
  * @author 小鱼2
  */
-import { Config, hasTransport, resolveConfig, resolveToken } from './config.js';
+import { Config, resolveConfig } from './config.js';
 import { PendingApprovals } from './pending.js';
 import { createNotifier, mountApprovalRelay } from './bridge.js';
-import { APPROVALS_PREFIX, startApprovalServer } from './server.js';
+import { createApprovalRegistry } from './registry.js';
 import { pluginVersion } from './version.js';
 
 export const name = 'dsh-approval-rt';
 
 /**
- * 不声明任何服务依赖。
+ * 需要宿主提供一个「审批面挂载点」。
  *
- * 只挂一个锅 `approval/request` 监听器 + 一个自带监听端口，不需要
- * `webServer` / `sessions` / `approval` 任何服务 —— 这也让「装了但没配」
- * 的路径完全无副作用（不进入加载序，不影响宿主服务图）。
+ * `webSubmitApprovals` 是 web-submit 暴露的 cordis 服务（见那边的
+ * `approvals-host.js`）。声明成**必需**依赖是刻意的：服务不在时本插件
+ * 整个不激活，`approval/request` 上一个监听器都不会挂 —— 这正是 R4 要的
+ * 「装而未启用时不得改变任何行为」，比在 apply() 里判空更硬。
  */
-export const inject = [];
+export const inject = ['webSubmitApprovals'];
 
 export { Config };
 
-export const DEFAULT_APPROVALS_PREFIX = APPROVALS_PREFIX;
+/**
+ * 审批面在宿主监听上的路径前缀 —— **只作为常量导出，路由归宿主**。
+ *
+ * 真实前缀由宿主挂载时回传（`mounted.prefix`）；这里这份是给外部脚本
+ * 与文档用的参考值，本插件不拿它做任何路由判断。
+ */
+export const DEFAULT_APPROVALS_PREFIX = '/approvals';
 
 /** 日志前缀：验收与排障依赖这一行格式，不要改。 */
 const LOG_PREFIX = 'dsh: approval-rt:';
@@ -41,26 +57,35 @@ const LOG_PREFIX = 'dsh: approval-rt:';
 /**
  * 插件入口。
  *
- * @param ctx - cordis 上下文。
+ * @param ctx - cordis 上下文（已注入 `webSubmitApprovals`）。
  * @param config - profile patch 的 config，经 `Config` 校验后的值。
  */
 export function apply(ctx, config) {
     const options = resolveConfig(config);
-    const warn = (message) => process.stderr.write(`${LOG_PREFIX} ${message}\n`);
+    const warn = (message) => {
+        try {
+            process.stderr.write(`${LOG_PREFIX} ${message}\n`);
+        } catch {
+            // 日志永远不能影响插件挂载
+        }
+    };
 
     if (!options.enabled) {
         warn('disabled (config.enabled = false); host behaviour is untouched');
         return;
     }
 
-    // 「没配监听 = 没有回填通道 = 不接管」。
-    // 这一步在挂任何监听器之前判断：否则会把原本「立刻 unavailable」的明确
-    // 失败，拖成一次等满超时的假挂起（R4 的原文要求）。
-    if (!hasTransport(options)) {
-        const reason = options.listenPort <= 0
-            ? 'listenPort is 0 (remote approvals disabled)'
-            : 'no token configured (set config.token or ' + options.tokenEnv + ')';
-        warn(`not mounted: ${reason}; host behaviour is untouched`);
+    const host = ctx[options.serviceName];
+    if (host === null || host === void 0 || typeof host.mount !== 'function') {
+        // 注入成功但服务形状不对：说明版本不配套。不接管，只留痕。
+        warn('not mounted: service "' + options.serviceName + '" has no mount(); host behaviour is untouched');
+        return;
+    }
+
+    // 「没有可用的回填监听 = 不接管」。判断放在挂载之前：否则会把原本
+    // 「立刻 unavailable」的明确失败拖成一次等满超时的假挂起（R4 原文要求）。
+    if (host.available() !== true) {
+        warn('not mounted: the web-submit listener is not running; host behaviour is untouched');
         return;
     }
 
@@ -77,14 +102,13 @@ export function apply(ctx, config) {
         logger: console,
     });
 
-    const server = startApprovalServer({
-        host: options.listenHost,
-        port: options.listenPort,
-        // 每次请求现读，token 轮换不需要重挂插件。
-        token: () => resolveToken(options),
-        pending,
-        logger: console,
-    });
+    const registry = createApprovalRegistry({ pending });
+    const mounted = host.mount(registry);
+    if (mounted.ok !== true) {
+        warn('not mounted: ' + String(mounted.reason) + '; host behaviour is untouched');
+        pending.close();
+        return;
+    }
 
     const { dispose } = mountApprovalRelay({
         ctx,
@@ -92,26 +116,40 @@ export function apply(ctx, config) {
         logger: console,
     });
 
-    // 卸载顺序：先断监听（不再有新回填进来），再摘监听器，最后收尾剩余待决。
-    // 反过来的话，卸载瞬间会有回填打在一个已经没人消费的登记表上。
+    // 卸载顺序：先摘监听器（不再有新请求进来），再摘登记表（主控立刻看不到
+    // 这个面的入口），最后收尾剩余待决。反过来会在卸载瞬间让回填打在
+    // 一张已经没人消费的登记表上。
     ctx.effect(() => () => {
         dispose();
+        mounted.dispose();
         pending.close();
-        void server.close();
     });
 
     warn(
-        'mounted: listen=' + options.listenHost + ':' + server.port +
-        ' prefix=' + APPROVALS_PREFIX +
+        'mounted: prefix=' + String(mounted.prefix) +
+        ' on the web-submit listener' +
         ' timeoutMs=' + options.timeoutMs +
         ' retentionMs=' + options.retentionMs +
         ' notify=' + (options.notifyUrl === '' ? 'off' : options.notifyUrl) +
         ' version=' + pluginVersion(),
     );
+}
 
-    // 监听器绑定失败（端口被占）不抛：插件其余部分仍然可用，主控能通过
-    // health 看到 `error`，比整个插件挂载失败要好。
-    if (server.error !== null) {
-        warn('listener failed on ' + options.listenHost + ':' + options.listenPort + ': ' + String(server.error?.message ?? server.error));
-    }
+/**
+ * 给宿主与服务之外的地方用的挂载入口（主要给测试与诊断脚本）。
+ *
+ * @param host - 宿主挂载点（形状同 `createApprovalsHost()` 的返回值）。
+ * @param options - `{ timeoutMs, retentionMs, notify, logger }`。
+ * @returns `{ pending, registry, mounted }`；挂载失败时 `mounted.ok === false`。
+ */
+export function mountOn(host, options = {}) {
+    const pending = new PendingApprovals({
+        timeoutMs: options.timeoutMs ?? 120000,
+        retentionMs: options.retentionMs ?? 600000,
+        notify: options.notify ?? null,
+        logger: options.logger ?? console,
+    });
+    const registry = createApprovalRegistry({ pending });
+    const mounted = host.mount(registry);
+    return { pending, registry, mounted };
 }

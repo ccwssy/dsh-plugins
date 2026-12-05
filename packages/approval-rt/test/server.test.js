@@ -1,223 +1,156 @@
 /**
- * 回填通道单测 —— 锁死鉴权、伪造闸，以及 A2–A5 的 HTTP 语义。
+ * 审批面「登记表 → HTTP 语义」单测 —— 不再自己起监听。
+ *
+ * 0.1.0 这份测试用 `startApprovalServer()` 起一个独立端口，验鉴权与状态码；
+ * 0.2.0 起那套 HTTP 实现整个搬进了 `dsh-web-submit`（同一个端口、同一份
+ * `authorizeRequest`/`rejectForgedRequest`），本包只剩纯函数：
+ *
+ *   `createApprovalRegistry({pending})` → `{ list, stats, decide }`
+ *
+ * **真接线的端到端测试在 `dsh-web-submit/approvals-host.test.mjs`**：那里起
+ * 真监听、发真请求，验 401 / 415 / 403 / 404 / 409 与未挂载时的 404。
+ * 两层分开，是因为本包不该反向依赖宿主包（跨包相对路径一独立安装就断）。
+ *
+ * 这里锁的是**状态码口径**与**登记表语义**：404 与 409 必须可区分（前者
+ * 「这个 id 从来不存在」，后者「你晚了」），混成一个主控就无法判断自己
+ * 的回执是慢了还是 id 填错了。
  *
  * @author 小鱼2
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-    authorizeRequest,
-    bearerToken,
-    constantTimeEqual,
-    normalizePrefix,
-    rejectForgedRequest,
-    startApprovalServer,
-    statusForError,
-} from '../lib/server.js';
 import { ERROR_INVALID_OUTCOME, ERROR_SETTLED, ERROR_UNKNOWN, PendingApprovals, PendingError } from '../lib/pending.js';
+import { createApprovalRegistry, statusForError } from '../lib/registry.js';
 
-const TOKEN = 'test-token-abc123';
 const quiet = { warn() {} };
 
-/** 起一个只服务审批面的监听，端口由系统分配。 */
-async function boot(t, options = {}) {
-    const pending = options.pending ?? new PendingApprovals({
+/** 造一张登记表。 */
+function makePending(options = {}) {
+    return new PendingApprovals({
         timeoutMs: options.timeoutMs ?? 5000,
         retentionMs: 60000,
         logger: quiet,
     });
-    const server = startApprovalServer({
-        host: '127.0.0.1',
-        port: 0,
-        token: () => options.token ?? TOKEN,
-        pending,
-        logger: quiet,
-    });
-    t.after(async () => {
-        await server.close();
-        pending.close();
-    });
-    // 等 listen 真正完成（port 0 时端口要等事件循环走一圈才可读）。
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-        if (server.port > 0) break;
-        await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    if (server.port === 0) throw new Error('listener did not bind: ' + String(server.error?.message ?? 'unknown'));
-    const base = 'http://127.0.0.1:' + server.port;
-    return { pending, server, base };
 }
 
-/** 发一个带 Bearer 的请求。 */
-function call(base, path, options = {}) {
-    const headers = { ...(options.headers ?? {}) };
-    if (options.auth !== false) headers.authorization = 'Bearer ' + (options.token ?? TOKEN);
-    if (options.body !== undefined) headers['content-type'] = options.contentType ?? 'application/json';
-    return fetch(base + path, {
-        method: options.method ?? 'GET',
-        headers,
-        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+/** 造一条待决记录（真走 `open`，id 来源与超时都按生产路径）。 */
+function openOne(pending, overrides = {}) {
+    return pending.open({
+        agent: { session: { id: overrides.sessionId ?? 's-1', log: [] } },
+        toolName: overrides.toolName ?? 'write',
     });
 }
-
-test('constantTimeEqual 对长短不同的输入也返回 false', () => {
-    assert.equal(constantTimeEqual('abc', 'abc'), true);
-    assert.equal(constantTimeEqual('abc', 'abd'), false);
-    assert.equal(constantTimeEqual('abc', 'abcd'), false);
-    assert.equal(constantTimeEqual('', ''), true);
-});
-
-test('bearerToken 只认 Bearer 形状', () => {
-    assert.equal(bearerToken({ authorization: 'Bearer xx' }), 'xx');
-    assert.equal(bearerToken({ authorization: 'bearer xx' }), 'xx');
-    assert.equal(bearerToken({ authorization: 'Basic xx' }), '');
-    assert.equal(bearerToken({}), '');
-    assert.equal(bearerToken(undefined), '');
-});
-
-test('authorizeRequest：expected 为空一律拒绝（运行期 token 清空 = 关闭监听面）', () => {
-    assert.equal(authorizeRequest({ authorization: 'Bearer ' + TOKEN }, TOKEN), true);
-    assert.equal(authorizeRequest({ authorization: 'Bearer ' + TOKEN }, ''), false);
-    assert.equal(authorizeRequest({ authorization: 'Bearer wrong' }, TOKEN), false);
-    assert.equal(authorizeRequest({}, TOKEN), false);
-});
-
-test('rejectForgedRequest：跨源与非法 content-type 必须拦下', () => {
-    assert.equal(rejectForgedRequest({ method: 'GET', headers: {} }), undefined);
-    const textPlain = rejectForgedRequest({ method: 'POST', headers: { 'content-type': 'text/plain' } });
-    assert.equal(textPlain.status, 415);
-    const jsonOk = rejectForgedRequest({ method: 'POST', headers: { 'content-type': 'application/json' } });
-    assert.equal(jsonOk, undefined);
-    const crossSite = rejectForgedRequest({ method: 'POST', headers: { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' } });
-    assert.equal(crossSite.status, 403);
-    const nullOrigin = rejectForgedRequest({ method: 'POST', headers: { 'content-type': 'application/json', origin: 'null' } });
-    assert.equal(nullOrigin.status, 403);
-});
-
-test('normalizePrefix 收敛成单前导斜杠、无尾斜杠', () => {
-    assert.equal(normalizePrefix(''), '/approvals');
-    assert.equal(normalizePrefix('approvals'), '/approvals');
-    assert.equal(normalizePrefix('/approvals/'), '/approvals');
-    assert.equal(normalizePrefix('/custom/path//'), '/custom/path');
-});
 
 test('statusForError 把三类回填失败映射成可判读的状态码', () => {
     assert.equal(statusForError(new PendingError(ERROR_UNKNOWN, 'x')), 404);
     assert.equal(statusForError(new PendingError(ERROR_SETTLED, 'x')), 409);
     assert.equal(statusForError(new PendingError(ERROR_INVALID_OUTCOME, 'x')), 400);
-    assert.equal(statusForError(new Error('boom')), 500);
+    assert.equal(statusForError(new Error('boom')), 500, '非登记表错误一律 500');
+    assert.equal(statusForError('not even an error'), 500);
 });
 
-test('GET /approvals 列出待决且必须带 token', async (t) => {
-    const { pending, base } = await boot(t);
-    const record = pending.open({ agent: { session: { id: 's-1', log: [] } }, toolName: 'write' });
-    const unauthorized = await call(base, '/approvals', { auth: false });
-    assert.equal(unauthorized.status, 401);
-    const ok = await call(base, '/approvals');
-    assert.equal(ok.status, 200);
-    const body = await ok.json();
-    assert.equal(body.ok, true);
-    assert.equal(body.pending.length, 1);
-    assert.equal(body.pending[0].id, record.id);
-    assert.equal(body.pending[0].toolName, 'write');
+test('registry 只暴露宿主需要的三个方法', () => {
+    const pending = makePending();
+    const registry = createApprovalRegistry({ pending });
+    assert.deepEqual(Object.keys(registry).sort(), ['decide', 'list', 'stats']);
+    pending.close();
 });
 
-test('A3：POST /approvals/decide allowed-once 后等待方拿到 allowed-once', async (t) => {
-    const { pending, base } = await boot(t);
-    const record = pending.open({ agent: { session: { id: 's-1', log: [] } }, toolName: 'write' });
-    const response = await call(base, '/approvals/decide', { method: 'POST', body: { id: record.id, outcome: 'allowed-once' } });
-    assert.equal(response.status, 200);
-    const body = await response.json();
-    assert.equal(body.ok, true);
-    assert.equal(body.approval.outcome, 'allowed-once');
-    assert.equal(body.approval.decidedBy, 'master');
+test('createApprovalRegistry 对不像登记表的输入直接抛（接线错误要在挂载期炸）', () => {
+    assert.throws(() => createApprovalRegistry({}), /PendingApprovals/);
+    assert.throws(() => createApprovalRegistry({ pending: { listPending() {}, stats() {} } }), /PendingApprovals/);
+    assert.equal(createApprovalRegistry({ pending: makePending() }).list().length, 0);
+});
+
+test('list() 给出待决快照，stats() 不含 pending 键（不许覆盖列表）', () => {
+    const pending = makePending();
+    const registry = createApprovalRegistry({ pending });
+    const record = openOne(pending);
+    const list = registry.list();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].id, record.id);
+    assert.equal(list[0].toolName, 'write');
+    const stats = registry.stats();
+    assert.equal(stats.pendingCount, 1);
+    assert.equal('pending' in stats, false, 'stats 里不许有 pending 键');
+    pending.close();
+});
+
+test('A3：decide(allowed-once) 返回 200 且等待方拿到 allowed-once', async () => {
+    const pending = makePending();
+    const registry = createApprovalRegistry({ pending });
+    const record = openOne(pending);
+    const answer = registry.decide({ id: record.id, outcome: 'allowed-once' });
+    assert.equal(answer.status, 200);
+    assert.equal(answer.body.ok, true);
+    assert.equal(answer.body.approval.outcome, 'allowed-once');
+    assert.equal(answer.body.approval.decidedBy, 'master');
     assert.equal(await record.promise, 'allowed-once');
+    pending.close();
 });
 
-test('A4：POST /approvals/decide rejected 后等待方拿到 rejected', async (t) => {
-    const { pending, base } = await boot(t);
-    const record = pending.open({ agent: { session: { id: 's-1', log: [] } }, toolName: 'write' });
-    const response = await call(base, '/approvals/decide', { method: 'POST', body: { id: record.id, outcome: 'rejected' } });
-    assert.equal(response.status, 200);
+test('A4：decide(rejected) 返回 200 且等待方拿到 rejected', async () => {
+    const pending = makePending();
+    const registry = createApprovalRegistry({ pending });
+    const record = openOne(pending);
+    const answer = registry.decide({ id: record.id, outcome: 'rejected' });
+    assert.equal(answer.status, 200);
     assert.equal(await record.promise, 'rejected');
+    pending.close();
 });
 
-test('A5：过期/已收尾回填返回 409 且带终态，不静默吞掉', async (t) => {
-    const { pending, base } = await boot(t);
-    const record = pending.open({ agent: { session: { id: 's-1', log: [] } }, toolName: 'write' });
-    await call(base, '/approvals/decide', { method: 'POST', body: { id: record.id, outcome: 'rejected' } });
-    const again = await call(base, '/approvals/decide', { method: 'POST', body: { id: record.id, outcome: 'allowed-once' } });
+test('A5：已收尾再回填 409 且带终态，不静默吞掉', () => {
+    const pending = makePending();
+    const registry = createApprovalRegistry({ pending });
+    const record = openOne(pending);
+    registry.decide({ id: record.id, outcome: 'rejected' });
+    const again = registry.decide({ id: record.id, outcome: 'allowed-once' });
     assert.equal(again.status, 409);
-    const body = await again.json();
-    assert.equal(body.ok, false);
-    assert.equal(body.error.code, 'approval-settled');
-    assert.equal(body.error.outcome, 'rejected');
-    assert.equal(body.error.decidedBy, 'master');
+    assert.equal(again.body.ok, false);
+    assert.equal(again.body.error.code, 'approval-settled');
+    assert.equal(again.body.error.outcome, 'rejected');
+    assert.equal(again.body.error.decidedBy, 'master');
+    pending.close();
 });
 
-test('未知 id 回填返回 404，与「已收尾」可区分', async (t) => {
-    const { base } = await boot(t);
-    const response = await call(base, '/approvals/decide', { method: 'POST', body: { id: 'nope', outcome: 'rejected' } });
-    assert.equal(response.status, 404);
-    const body = await response.json();
-    assert.equal(body.error.code, 'approval-unknown');
+test('未知 id 回填 404，与「已收尾」可区分', () => {
+    const pending = makePending();
+    const registry = createApprovalRegistry({ pending });
+    const answer = registry.decide({ id: 'nope', outcome: 'rejected' });
+    assert.equal(answer.status, 404);
+    assert.equal(answer.body.error.code, 'approval-unknown');
+    pending.close();
 });
 
-test('非法 outcome 返回 400，且不会把记录弄脏', async (t) => {
-    const { pending, base } = await boot(t);
-    const record = pending.open({ agent: { session: { id: 's-1', log: [] } }, toolName: 'write' });
-    const response = await call(base, '/approvals/decide', { method: 'POST', body: { id: record.id, outcome: 'cancelled' } });
-    assert.equal(response.status, 400);
-    const body = await response.json();
-    assert.equal(body.error.code, 'approval-invalid-outcome');
-    assert.equal(pending.lookup(record.id).state, 'pending');
+test('非法 outcome 返回 400，且不会把记录弄脏', () => {
+    const pending = makePending();
+    const registry = createApprovalRegistry({ pending });
+    const record = openOne(pending);
+    const answer = registry.decide({ id: record.id, outcome: 'cancelled' });
+    assert.equal(answer.status, 400);
+    assert.equal(answer.body.error.code, 'approval-invalid-outcome');
+    assert.equal(pending.lookup(record.id).state, 'pending', '非法回填不许改变状态');
+    pending.close();
 });
 
-test('缺 id 返回 400', async (t) => {
-    const { base } = await boot(t);
-    const response = await call(base, '/approvals/decide', { method: 'POST', body: { outcome: 'allowed-once' } });
-    assert.equal(response.status, 400);
-    const body = await response.json();
-    assert.equal(body.error.code, 'approval-missing-id');
+test('缺 id / id 非字符串返回 400', () => {
+    const pending = makePending();
+    const registry = createApprovalRegistry({ pending });
+    for (const payload of [{ outcome: 'allowed-once' }, { id: '', outcome: 'rejected' }, { id: 42 }, null, undefined]) {
+        const answer = registry.decide(payload);
+        assert.equal(answer.status, 400, JSON.stringify(payload));
+        assert.equal(answer.body.error.code, 'approval-missing-id');
+    }
+    pending.close();
 });
 
-test('A2 的反向证明：A2 里主控不回应由超时兜底，不靠 HTTP 面', async (t) => {
-    const { pending, base } = await boot(t, { timeoutMs: 40 });
-    const record = pending.open({ agent: { session: { id: 's-1', log: [] } }, toolName: 'write' });
+test('A2 的反向证明：主控不回应由超时兜底，不靠 HTTP 面', async () => {
+    const pending = makePending({ timeoutMs: 40 });
+    const registry = createApprovalRegistry({ pending });
+    const record = openOne(pending);
     assert.equal(await record.promise, 'rejected');
-    const after = await call(base, '/approvals/decide', { method: 'POST', body: { id: record.id, outcome: 'allowed-once' } });
+    const after = registry.decide({ id: record.id, outcome: 'allowed-once' });
     assert.equal(after.status, 409);
-    const body = await after.json();
-    assert.equal(body.error.decidedBy, 'timeout');
-});
-
-test('前缀之外的路径一律 404，这个端口上没有别的东西', async (t) => {
-    const { base } = await boot(t);
-    for (const path of ['/', '/x/headless/health', '/api', '/approvals/../api']) {
-        const response = await call(base, path);
-        assert.equal(response.status, 404, path + ' 必须 404');
-    }
-});
-
-test('健康检查不鉴权，且不含任何审批内容', async (t) => {
-    const { base } = await boot(t);
-    const response = await fetch(base + '/approvals/health');
-    assert.equal(response.status, 200);
-    const body = await response.json();
-    assert.equal(body.plugin, 'dsh-approval-rt');
-    assert.equal(body.pending, undefined);
-});
-
-test('运行期 token 被清空后监听面关闭（不是敞开）', async (t) => {
-    let token = TOKEN;
-    const pending = new PendingApprovals({ timeoutMs: 5000, retentionMs: 60000, logger: quiet });
-    const server = startApprovalServer({ host: '127.0.0.1', port: 0, token: () => token, pending, logger: quiet });
-    t.after(async () => { await server.close(); pending.close(); });
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-        if (server.port > 0) break;
-        await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    const base = 'http://127.0.0.1:' + server.port;
-    assert.equal((await call(base, '/approvals')).status, 200);
-    token = '';
-    assert.equal((await call(base, '/approvals')).status, 401);
+    assert.equal(after.body.error.decidedBy, 'timeout');
+    pending.close();
 });

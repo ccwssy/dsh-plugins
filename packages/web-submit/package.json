@@ -1,12 +1,14 @@
 {
   "name": "dsh-web-submit",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "把 CLI 提交的任务跑进正在运行的 dsh web 进程(/x/headless 提交、status + health 查询、SSE 实时事件),Web UI 中实时可见 · DeepSeek Harness plugin: run headless-style tasks through the live dsh web process (POST /x/headless, status + health, SSE live events) — CLI-invoked sessions appear in the Web UI in real time.",
   "type": "module",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./a2a-server": "./a2a-server.js",
+    "./approvals": "./approvals-host.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
@@ -44,6 +46,7 @@
     "a2a.js",
     "a2a-server.js",
     "a2a-tool.js",
+    "approvals-host.js",
     "client.js",
     "examples/usage.mjs",
     "cordis.patch.yml",

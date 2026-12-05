@@ -3,6 +3,45 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.8.0
+
+**新增 `/approvals` 前缀 —— 独立监听上的第二个路由前缀，端口没变。**
+
+### 为什么
+
+`dsh-approval-rt` 要把无人值守会话里的沙箱升权审批送到另一台机器上的主控手里。
+它 0.1.0 的做法是自己再开一个监听（`listenPort`，示例 19913），用户否决了：
+「为什么要开那么多端口」。而本进程里**唯一**跨机可达的监听就是本插件的独立
+A2A 监听（默认 `0.0.0.0:19912`），所以审批面挂它。
+
+本插件的另一条路——把路由表暴露给别的插件自己 push——也走不通：`routes`
+是 `startA2AServer()` 的闭包局部变量，外部拿不到。于是反过来：本插件用
+`ctx.provide("webSubmitApprovals", ...)` 暴露一个**挂载点**，`dsh-approval-rt`
+`inject` 它并 `mount()` 自己的登记表。
+
+### 改动
+
+| 动作 | 内容 |
+|---|---|
+| 新增 | `approvals-host.js`：`createApprovalsHost()` 建挂载点，`isApprovalsPath()` / `isApprovalsHealthPath()` 判前缀，`host.dispatch()` 跑 `GET /approvals` 与 `POST /approvals/decide` |
+| 新增 | `index.js` 在独立监听起来之前 `ctx.provide(APPROVALS_SERVICE_NAME, host)`，并把 host 交给 `startA2AServer({ approvals })` |
+| 新增 | `a2a-server.js` 识别第二个前缀：`/approvals/health` 在鉴权前应答，其余 `/approvals/*` 走**同一段** token 校验 + `rejectForgedRequest`，之后交给 `host.dispatch()` |
+| 新增 | `approvals-host.test.mjs`：18 条真监听端到端判据（B3/B4/B6/B7） |
+| 版本 | `0.7.0` → `0.8.0`（新增功能，非破坏） |
+| `files` | 补 `approvals-host.js` |
+| `exports` | 补 `./a2a-server` 与 `./approvals`（给测试与诊断脚本用） |
+
+### 调用方要改什么
+
+**不用改。** `/a2a` 的行为、字段、鉴权、伪造闸逐字不变；`health` 字段一个没少。
+没装 `dsh-approval-rt` 时 `/approvals/*` 一律 404 —— 这个前缀在有人挂载之前
+根本不存在。
+
+### 端口上没有第三个东西
+
+`/`、`/x/*`、`/foo` 仍然 404，与 0.7.0 一致。前缀集合从「1 个」变成「最多 2 个」，
+且第二个只有在审批插件挂载后才存在。
+
 ## v0.7.0
 
 **破坏性变更：删掉 gateway 通道，只保留 api；`health` 去掉两个字段。**

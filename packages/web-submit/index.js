@@ -35,6 +35,7 @@ import z from "@deepseek-ai/schemastery";
 import { mountA2A, pluginVersion } from "./a2a.js";
 import { startA2AServer } from "./a2a-server.js";
 import { registerA2ATool } from "./a2a-tool.js";
+import { APPROVALS_SERVICE_NAME, createApprovalsHost } from "./approvals-host.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -1457,14 +1458,39 @@ export async function apply(ctx, config) {
     }
   }
 
-  // ---- 独立 A2A 监听（跨机可达）----
+  // ---- 独立 A2A 监听（跨机可达）+ /approvals 挂载点 ----
   // 宿主的 ctx.webServer 只绑 loopback，`dsh web --host` 又只收单个具体地址，
   // 所以跨机 A2A 只能由插件自己开一个「只跑 A2A」的监听。失败只告警，
   // /x 与宿主 Web UI 必须照常服务（与上面 mountA2A 的失败策略一致）。
+  //
+  // approvals 挂载点先建、后暴露，最后才交给监听：别的插件要 `inject` 到它，
+  // 而它必须先知道监听有没有真起来（`available()` 决定对方要不要接管审批）。
+  // 暴露是 `ctx.provide`，不是新开端口 —— 整个需求的落点就在这里。
+  let listenerHandle = null;
+  const approvalsHost = createApprovalsHost({
+    logger: console,
+    getTransport: () => listenerHandle,
+  });
+  try {
+    ctx.provide(APPROVALS_SERVICE_NAME, approvalsHost);
+  } catch (error) {
+    // 已经有人占了这个服务名（重复安装）。审批面因此不可用，但 A2A 与 /x
+    // 必须照常服务，所以只告警。
+    console.warn(
+      "dsh-web-submit: could not provide " + APPROVALS_SERVICE_NAME + ": " +
+        String((error && error.message) || error),
+    );
+  }
+
   if (config.a2aListenPort !== 0) {
     try {
-      const handle = startA2AServer({ config, deps: a2aDeps, logger: console });
-      ctx.effect(() => () => handle.close(), "dsh-web-submit standalone a2a listener");
+      listenerHandle = startA2AServer({
+        config,
+        deps: a2aDeps,
+        approvals: approvalsHost,
+        logger: console,
+      });
+      ctx.effect(() => () => listenerHandle.close(), "dsh-web-submit standalone a2a listener");
     } catch (error) {
       console.warn(
         "dsh-web-submit: standalone A2A listener failed: " + String((error && error.message) || error),

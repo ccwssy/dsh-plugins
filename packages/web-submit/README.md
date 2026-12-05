@@ -353,8 +353,8 @@ zstdcat ~/.dsh/sessions/<workspace>/<sessionId>/session.v4.jsonl*.zstd |
 | `allowUnsupportedDsh` | `false` | 宿主 dsh 超出支持范围时仍允许提交(默认拒绝,`409`);环境变量 `DSH_WEB_SUBMIT_ALLOW_UNSUPPORTED=1` 等价 |
 | `transport` | `"auto"` | **废弃项,0.7.0 起被忽略**。字段保留只为老 profile(`transport: gateway` / `auto`)能通过 schemastery 校验:接受任意字符串、不改行为,非 `api` 时打一条 warn(同进程只打一次)。环境变量 `DSH_WEB_SUBMIT_TRANSPORT` 同样接受但忽略 |
 | `a2aListenHost` | `"0.0.0.0"` | 独立 A2A 监听地址 |
-| `a2aListenPort` | `19912` | 独立 A2A 监听端口;`0` = 关闭独立监听 |
-| `a2aToken` | `""` | 独立监听的 Bearer token;空则读 `DSH_A2A_TOKEN`。**两者都为空则不启动监听** |
+| `a2aListenPort` | `19912` | 独立 A2A 监听端口;`0` = 关闭独立监听(同时 `/approvals` 前缀也不存在) |
+| `a2aToken` | `""` | 独立监听的 Bearer token;空则读 `DSH_A2A_TOKEN`。**两者都为空则不启动监听**;这套 token 同时管 `/a2a` 与 `/approvals` |
 | `a2aPeers` | `{}` | `a2a_call` 的对端表:`{ name: { url, token?, tokenFile? } }` |
 | `a2aPeerTimeoutMs` | `600000` | 单次对端调用超时(毫秒) |
 
@@ -365,6 +365,14 @@ zstdcat ~/.dsh/sessions/<workspace>/<sessionId>/session.v4.jsonl*.zstd |
 的监听,并在 agent 侧注册一个工具,替代 `ask-peer.sh` / `ask-peer.py` 这类外壳脚本。
 
 ### 独立监听
+
+这个监听上**最多两个前缀**：`/a2a`（JSON-RPC）与 `/approvals`（审批回传，
+只有当 `dsh-approval-rt` 挂载了登记表才存在）。其余路径一律 404 —— `/`、
+`/x/*`、Web UI 都不在这个端口上。
+
+`/approvals` 的属主是 `dsh-approval-rt`；本插件只提供前缀位置与挂载点
+（cordis 服务 `webSubmitApprovals`），并把**同一份** Bearer 校验与伪造闸
+用在两条前缀上。没装那个插件时 `/approvals/*` 全 404。
 
 ```bash
 # 健康检查（不需要 token：这是存活探针，只回 listen 地址与版本，不含会话数据）
