@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Approval Round-trip",
+    "description": "Route sandbox escalation approvals raised in an unattended session to a remote operator over HTTP; the operator answers allow-once or reject, and an unanswered request is rejected at the deadline so a turn can never hang on approval/asked."
+  }
+}
