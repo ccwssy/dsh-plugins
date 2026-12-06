@@ -13,6 +13,15 @@ docs/*-t[0-9]*-*.md
 packages/*/docs/*-prompt*.md
 packages/*/docs/*-plan-*.md
 
+# 需求书 / 交付报告 / 交接与台账：同样含本机路径与内网地址，且读者无价值
+# 实测漏网案例：BACKLOG.md / official-paths-vs-shim.md / shim-retirement.md
+# 文件名不含 prompt/plan 等关键词，旧规则一条都匹配不到，被随功能 commit 提进公开历史。
+# 故此处改为「白名单之外一律忽略」：只放行下面显式列出的面向读者的文档。
+docs/*
+!docs/README.md
+packages/*/docs/*
+!packages/*/docs/README.md
+
 # 运行产物
 log/
 *.log
