@@ -3,7 +3,7 @@
 让命令行驱动**正在运行的** `dsh web` 实例的 DeepSeek Harness 插件 —— 任务在 web 进程内执行,
 因此 Web UI 实时可见(同一会话存储、同一事件流),权限/审批提示也会出现在 Web UI 里。
 
-不需要另起 headless 进程,也不需要 webhook 串联:一个插件、七个端点。
+不需要另起 headless 进程,也不需要 webhook 串联:一个插件、一组 HTTP 端点(见下表)。
 
 插件还自带 Web UI 半:侧边栏底部有带二次确认的「重启 DSH」按钮 —— 重启可在界面里完成。
 (设置里的「headless 通道」选择行已在 0.7.0 删除:只剩 api 一条通道,单档选择器点了也不会
@@ -31,9 +31,11 @@
 | `GET` | `/x/headless/status?sessionId=...` | 会话最新事件(非流式轮询) |
 | `GET` | `/x/headless/events?sessionId=...` | SSE 实时事件流,`turn/end` 后结束 |
 | `GET` | `/x/headless/health` | 插件状态、凭证模式、宿主版本(`dshVersion` / `supportedDsh` / `compatible`),以及重启托管方(`platform` / `restartMode` / `restartManaged`) |
+| `GET` | `/x/headless/instances` | 本机所有 web-submit 实例的登记表(`{ok,registry,heartbeatMs,count,live,instances[]}`)。端口可能由系统分配、重启后变化,调用方无法预先知道,故由插件自己登记;应答项带 `this:true` 表示就是当前这个进程,已死实例以 `live:false` 保留而不是过滤 |
 | `GET` | `/x/headless/active` | 仍在本轮运行的会话(`{ok,count,active[]}`),重启前可用它确认没有任务在跑 |
 | `POST` | `/x/headless/adopt` | `{"sessionId":"session-..."}`:把已存在但没进侧栏的会话按 `cwd` 补登记到对应 workspace |
 | `POST` | `/x/headless/restart` | 交给托管方重启(换通道/换插件版本用)。**有任务在跑时 `409` 拒绝;无托管方同样 `409`**。成功 `202`,body 带 `mode`(`systemd` / `desktop`)与 `portMayChange`:Linux 走 `process.exit(75)` 触发 `Restart=on-failure`;Windows 桌面版由分离的 PowerShell 助手整壳重启,端口会变 |
+| `GET` | `/x/headless/history?sessionId=...&max=...` | 轮询器看到的**原始**记录(`{ok,sessionId,count,hasMore,maxTurn,turns[],records[]}`),每条只留 `type` / `seq` / `turn` / `step` / `reason`。`/status` 是映射后的投影,会丢掉字段;排障「turn 明明结束了但解析不出来」时用它。`max` 默认 400、上限 2000 |
 
 仅接受回环请求:`Host` 头不是回环地址(`127.0.0.1` / `localhost`)时一律返回 403。
 这里只做回环校验、不额外鉴权(面向本机 CLI);插件内部调用 `/api` 所需的签名 Cookie 由插件自己换取,见下节。
@@ -159,21 +161,21 @@ Node `>=20`。插件自身的 npm 依赖只有
 
 ### 1. 装插件(必需)
 
-直接安装本仓库:
+本仓是多包 monorepo,用 pnpm 的 `#path:` 子目录语法只取这一个包:
 
 ```bash
-dsh plugin --profile web add git+https://github.com/ccwssy/dsh-web-submit.git
+dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/web-submit'
 ```
 
-或先克隆,再用**绝对路径**安装 —— `dsh plugin` 的 pnpm 在 profile 目录(`$DSH_HOME/profiles/web`)下运行,
+或先克隆本仓,再用**绝对路径**安装 —— `dsh plugin` 的 pnpm 在 profile 目录(`$DSH_HOME/profiles/web`)下运行,
 `file:` 写相对路径会被解析到 profile 目录里,而不是你当前所在的 shell 目录:
 
 ```bash
-git clone https://github.com/ccwssy/dsh-web-submit.git
-dsh plugin --profile web add "file:$PWD/dsh-web-submit"
+git clone https://github.com/ccwssy/dsh-plugins.git
+dsh plugin --profile web add "file:$PWD/dsh-plugins/packages/web-submit"
 ```
 
-Windows:`dsh plugin --profile web add file:C:/path/to/dsh-web-submit`(换成克隆后的绝对路径)。
+Windows:`dsh plugin --profile web add file:C:/path/to/dsh-plugins/packages/web-submit`(换成克隆后的绝对路径)。
 
 `dsh plugin add` 会自动应用 bundle patch 规则(`cordis.patch.yml`),无需手工修改宿主 profile。
 重启 `dsh web` 后生效。
@@ -377,7 +379,7 @@ zstdcat ~/.dsh/sessions/<workspace>/<sessionId>/session.v4.jsonl*.zstd |
 ```bash
 # 健康检查（不需要 token：这是存活探针，只回 listen 地址与版本，不含会话数据）
 curl -s http://127.0.0.1:19912/a2a/health
-# {"ok":true,"plugin":"dsh-web-submit","listen":{"host":"0.0.0.0","port":19912},"prefix":"/a2a","version":"0.6.0"}
+# {"ok":true,"plugin":"dsh-web-submit","listen":{"host":"0.0.0.0","port":19912},"prefix":"/a2a","version":"0.8.0"}
 
 # 消息（要带 token）
 curl -s -X POST http://127.0.0.1:19912/a2a \

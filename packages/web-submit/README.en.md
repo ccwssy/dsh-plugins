@@ -5,7 +5,7 @@ from the command line — the task executes inside the web process, so the Web
 UI shows it live (same session store, same event stream), and permission /
 approval questions appear in the Web UI.
 
-No separate headless process, no webhook glue: one plugin, seven endpoints.
+No separate headless process, no webhook glue: one plugin, one set of HTTP endpoints (table below).
 
 It also ships a client half: the sidebar footer carries a “重启 DSH” restart button that asks for a
 second click — right inside the Web UI.
@@ -37,9 +37,11 @@ The sections below cover endpoints → install → usage in that order.
 | `GET` | `/x/headless/status?sessionId=...` | Latest session events (non-streaming poll) |
 | `GET` | `/x/headless/events?sessionId=...` | SSE live event stream; ends after `turn/end` |
 | `GET` | `/x/headless/health` | Plugin state, credential mode, host version (`dshVersion` / `supportedDsh` / `compatible`), and the restart supervisor (`platform` / `restartMode` / `restartManaged`) |
+| `GET` | `/x/headless/instances` | Registry of every web-submit instance on this machine (`{ok,registry,heartbeatMs,count,live,instances[]}`). Ports may be OS-assigned and change on restart, so callers cannot know them in advance — the plugin publishes them itself. The entry answering the request carries `this:true`; dead entries stay in the list as `live:false` instead of being filtered out |
 | `GET` | `/x/headless/active` | Sessions whose turn is still running (`{ok,count,active[]}`); check it before a restart |
 | `POST` | `/x/headless/adopt` | `{"sessionId":"session-..."}`: re-register an existing session in the workspace matching its `cwd` |
 | `POST` | `/x/headless/restart` | Hand the process back to its supervisor (new transport, new plugin version). **Refused with `409` while a task is running, and when nothing supervises the process**; on success it answers `202` with `mode` (`systemd` / `desktop`) and `portMayChange`. Linux exits `75` to trip `Restart=on-failure`; the Windows Desktop is relaunched whole by a detached PowerShell helper, so its port changes |
+| `GET` | `/x/headless/history?sessionId=...&max=...` | The **raw** records the turn poller sees (`{ok,sessionId,count,hasMore,maxTurn,turns[],records[]}`), each reduced to `type` / `seq` / `turn` / `step` / `reason`. `/status` is a mapped projection that drops fields; use this when "the turn ended but we cannot parse it". `max` defaults to 400, cap 2000 |
 
 Loopback requests only: every endpoint is refused unless the `Host` header is a
 loopback authority (`127.0.0.1` / `localhost`). That is a loopback check, not an
@@ -189,22 +191,23 @@ that on, and it should not rewrite your PATH.)
 
 ### 1. Install the plugin (required)
 
-Install this repository directly:
+This repository is a multi-package monorepo; pnpm's `#path:` subdirectory syntax
+picks just this package:
 
 ```bash
-dsh plugin --profile web add git+https://github.com/ccwssy/dsh-web-submit.git
+dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/web-submit'
 ```
 
-Or clone it first and install with an **absolute path** — `dsh plugin` runs pnpm
-inside the profile directory (`$DSH_HOME/profiles/web`), so a relative `file:`
-argument resolves there, not in the shell directory you are standing in:
+Or clone this repository first and install with an **absolute path** — `dsh plugin` runs pnpm
+inside the profile directory (`$DSH_HOME/profiles/web`), so a relative `file:` argument
+resolves there, not in the shell directory you are standing in:
 
 ```bash
-git clone https://github.com/ccwssy/dsh-web-submit.git
-dsh plugin --profile web add "file:$PWD/dsh-web-submit"
+git clone https://github.com/ccwssy/dsh-plugins.git
+dsh plugin --profile web add "file:$PWD/dsh-plugins/packages/web-submit"
 ```
 
-Windows: `dsh plugin --profile web add file:C:/path/to/dsh-web-submit` (use the absolute path you cloned to).
+Windows: `dsh plugin --profile web add file:C:/path/to/dsh-plugins/packages/web-submit` (use the absolute path you cloned to).
 
 The bundle patch rule (`cordis.patch.yml`) is applied automatically by
 `dsh plugin add`, so no manual edit to the host profile is needed.
