@@ -1,25 +1,42 @@
 # dsh-plugins
 
 DeepSeek Harness（dsh）**自研插件**的 monorepo。所有包都是 dsh 生态里可直接安装的分发单元，
-各自保留完整 git 历史（合并前在 `dsh-tools` / 独立仓里的提交，`git log packages/<包名>/` 可查）。
+各自保留完整 git 历史（`git log packages/<包名>/` 可查）。
 
 > 本仓只放**插件**（含 agent 预设——它同样通过 `dsh plugin add` 安装）。
-> 独立进程类工具（A2A 桥等）不在本仓——本仓只放插件。
+> 独立进程类工具（A2A 桥等）不在本仓。
 
 ## 包一览
 
-| 包 | 插件名 | 语言 | 定位 | 安装到 |
+| 包 | 插件名 | 版本 | 定位 | 安装到 |
 |---|---|---|---|---|
-| `packages/agent-preset` | `dsh-agent-preset-qingyu`（青羽模式） | JS/ESM，零构建 | Agent 预设：极简 persona + 会话级工具呈现（`ptc` 单工具面）+ `mcp__*` 分页，为长任务与派工压静态上下文 | `~/.dsh/profiles/{headless,web}` |
-| `packages/plugin-turn-guard` | `dsh-guard-turn-complete`（完工守卫） | JS/ESM | 堵假完成：turn 即将判 completed 但最后一步无 `tool call` 时注入续跑消息 | `~/.dsh/profiles/{headless,web}` |
-| `packages/web-submit` | `dsh-web-submit`（headless 派工通道） | JS/ESM | 把 CLI 提交的任务跑进**正在运行的** dsh web 进程（`/x/headless` + status + SSE），UI 实时可见 | `~/.dsh/profiles/web` |
+| `packages/agent-preset` | `dsh-agent-preset-qingyu`（青羽模式） | 0.4.4 | Agent 预设：极简 persona + 会话级工具呈现（`ptc` 单工具面）+ `mcp__*` 分页，为长任务与派工压静态上下文 | 任意 profile；`headless` 需额外两步（见包内 README） |
+| `packages/plugin-turn-guard` | `dsh-guard-turn-complete`（完工守卫） | 0.2.1 | 堵假完成：turn 即将判 completed 但最后一步无 `tool call` 时注入续跑消息 | `~/.dsh/profiles/{headless,web}` |
+| `packages/web-submit` | `dsh-web-submit`（headless 派工通道） | 0.8.0 | 把 CLI 提交的任务跑进**正在运行的** dsh web 进程（`/x/headless` 九个端点 + SSE），UI 实时可见；另开一台独立 A2A 监听（默认 19912）跑 `/a2a` | `~/.dsh/profiles/web` |
+| `packages/approval-rt` | `dsh-approval-rt`（审批回传） | 0.2.0 | 无人值守会话的越界提权请求转给远程操作者回填 `allowed-once` / `rejected`，超时兜底判拒绝 | `~/.dsh/profiles/web`；**依赖 web-submit** |
 
-三个包都做了插件管理器卡片的中文本地化（`locale/en.json` + `locale/zh.json`）。
+`approval-rt` 的审批面没有自己的端口，它挂在 `web-submit` 那台独立监听的
+`/approvals` 前缀下，复用同一份 Bearer token 与伪造闸。所以两者必须同装，
+且 `web-submit` 的 `a2aListenPort` ≠ 0、token 非空，否则 `approval-rt` 完全不接管
+（行为与没装一致）。
+
+四个包都做了插件管理器卡片的中文本地化（`locale/en.json` + `locale/zh.json`）。
 
 > **插件卡片支持双语，预设显示名不支持。** `dsh-agent-preset-registry` 的 `list()`
 > 直接把 `preset.yml` 的 `name` 当字符串传给 UI（`dsh-agent-preset-registry/lib/index.js`），
 > 没有 locale 通道，所以预设选择器里的「青羽模式」在英文界面下仍是中文。
 > 同理，任何非英文预设名都有这个问题，属于 dsh 上游限制，不是本仓可改的。
+
+## 兼容性
+
+各包在 `package.json` 里钉了宿主版本范围，范围外 `dsh` 会拒绝安装：
+
+| 包 | dsh | Node |
+|---|---|---|
+| `agent-preset` | `>=0.2.2-rc.1` | — |
+| `plugin-turn-guard` | `>=0.2.2-rc.5 <0.3.0` | `>=22.19` |
+| `approval-rt` | `>=0.2.2-rc.5 <0.3.0` | `>=22.19` |
+| `web-submit` | `>=0.2.1-alpha.4 <0.3.0` | `>=20` |
 
 ## 安装
 
@@ -28,10 +45,14 @@ DeepSeek Harness（dsh）**自研插件**的 monorepo。所有包都是 dsh 生�
 ```bash
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"
 
-dsh plugin --profile web add 'github:<owner>/dsh-plugins#path:/packages/agent-preset'
-dsh plugin --profile web add 'github:<owner>/dsh-plugins#path:/packages/plugin-turn-guard'
-dsh plugin --profile web add 'github:<owner>/dsh-plugins#path:/packages/web-submit'
+dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/agent-preset'
+dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/plugin-turn-guard'
+dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/web-submit'
+dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/approval-rt'
 ```
+
+装 `headless` profile 时把 `--profile web` 换成 `--profile headless`（`web-submit` /
+`approval-rt` 只对 web 进程有意义，装进 headless 不会生效）。
 
 本地开发时用 `file:` 更省事（注意：`file:` 是**拷贝副本不是软链**，改源码后必须
 `rm -rf node_modules/<pkg> && pnpm install` 才会生效）：
@@ -40,37 +61,35 @@ dsh plugin --profile web add 'github:<owner>/dsh-plugins#path:/packages/web-subm
 dsh plugin --profile web add 'file:/path/to/dsh-plugins/packages/agent-preset'
 ```
 
-**代价**：三个包指向同一个仓，pnpm 按 commit 取 tarball，所以任一个包发版会让其余包的 lock
+**代价**：四个包指向同一个仓，pnpm 按 commit 取 tarball，所以任一个包发版会让其余包的 lock
 指向同一快照。好处是版本天然对齐，坏处是不能只更新一个而不动其它。
 
 ## 目录约定
 
 ```
 dsh-plugins/
-├── AGENTS.md                 # 全局规则（git root 自动注入给 dsh）
-├── packages/<包名>/           # 各包，结构与合并前完全一致
+├── packages/<包名>/           # 各包，结构与合并前一致
 │   ├── package.json          # name 决定装出来的目录名，不是子目录名
-│   ├── cordis.patch.yml      # dsh 插件行声明
+│   ├── cordis.patch.yml      # dsh 插件行声明（bundle patch）
 │   ├── locale/{en,zh}.json   # 插件管理器卡片文案
-│   └── README.md / AGENTS.md / VERSION
-└── docs/                     # 跨包文档
+│   ├── icon.svg              # 插件管理器图标
+│   └── README.md / CHANGELOG.md / VERSION
+└── .gitignore
 ```
 
-每个包**独立可读**：包内自带 `README.md` / `AGENTS.md` / `VERSION`，脱离本仓也能单独发布。
+每个包**独立可读**：包内自带 `README.md` / `CHANGELOG.md` / `VERSION` / `cordis.patch.yml`，
+脱离本仓也能单独发布。`web-submit` 另有中英双份文档（`README.en.md` / `CHANGELOG.en.md`）
+与 `LICENSE`。
 
-## 常用操作
+## 测试
+
+各包自带 `node --test` 用例，在包目录内直接跑（用例文件自动发现）：
 
 ```bash
-# 查某包合并前的历史
-git log --oneline packages/plugin-turn-guard/
-
-# 从旧仓并入某包的新提交
-git subtree pull --prefix=packages/<包名> <外部仓路径> main -s
-
-# 把本仓某包推回独立仓（若该包仍需单独发布）
-git subtree push --prefix=packages/<包名> <外部仓路径> main
+cd packages/plugin-turn-guard && npm test     # 三个 JS 包都配了 scripts.test
+cd packages/web-submit && make test           # 该包没配 scripts.test，用 Makefile 目标
 ```
 
-## 相关
+## 许可证
 
-- 独立进程类 dsh 工具（A2A 桥等）不在本仓
+各包均为 MIT。

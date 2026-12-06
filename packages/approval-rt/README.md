@@ -1,7 +1,7 @@
 # dsh-approval-rt — 审批回传（approval round-trip）
 
-把**无人值守会话**里触发的沙箱升权审批转给远程主控，由主控回填
-`allowed-once` / `rejected`；主控不回应时按超时判拒绝，杜绝 turn 永久停在
+把**无人值守会话**里触发的沙箱升权审批转给远程操作者，由操作者回填
+`allowed-once` / `rejected`；操作者不回应时按超时判拒绝，杜绝 turn 永久停在
 `approval/asked`。
 
 > @author 小鱼2
@@ -18,12 +18,12 @@
 ```
 本插件监听器（prepend，最外层）
   ├─ next() ──────> UI / ACP / SDK 照常收到请求（人工点击仍是合法路径）
-  └─ 快照发给主控 ─> 主控回填 allowed-once / rejected
+  └─ 快照发给操作者 ─> 操作者回填 allowed-once / rejected
 谁先给出**决定**谁赢；超时兜底判 rejected
 ```
 
 关键判据：`unavailable` **不算决定**。无头进程里下游立刻返回 unavailable
-（没有 UI 应答者），把它当结果就轮不到主控开口了。
+（没有 UI 应答者），把它当结果就轮不到操作者开口了。
 
 ## 0.2.0：零新增端口
 
@@ -44,6 +44,37 @@
 cordis 服务 `webSubmitApprovals` 暴露，本插件 `inject` 它并 `mount()` 自己的
 登记表 —— 路由归宿主，审批状态归本插件。
 
+## 安装
+
+`approval-rt` 与 `dsh-web-submit` **必须同装**：前者离不开后者提供的挂载点
+（`inject: ['webSubmitApprovals']`，服务不在时本插件整个不激活）。
+
+```bash
+dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/web-submit'
+dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/approval-rt'
+```
+
+还要确认 web-submit 的独立监听确实开着（profile 的 `cordis.patch.yml`）：
+
+```yaml
+- id: dsh-web-submit
+  name: 'dsh-web-submit'
+  config:
+    a2aListenPort: 19912   # 0 = 关闭，同时 /approvals 也不存在
+    a2aToken: ''           # 空则读 DSH_A2A_TOKEN；两者都空则不启动监听
+```
+
+改完重启承载 web 的那个进程（Linux 上是 `systemctl --user restart dsh-web`）。
+验证挂载：
+
+```bash
+curl -s http://127.0.0.1:19912/approvals/health
+# {"ok":true,"plugin":"dsh-web-submit","routePrefix":"/a2a","prefix":"/approvals","mounted":true,...}
+```
+
+`mounted:true` 才是真挂上了；`/approvals/health` 若 404，说明要么本插件没装进
+这个 profile，要么宿主监听没起来。
+
 ## 怎么配
 
 前提：`dsh-web-submit` 的独立监听在跑（`a2aListenPort` ≠ 0 且 token 非空）。
@@ -56,7 +87,7 @@ cordis 服务 `webSubmitApprovals` 暴露，本插件 `inject` 它并 `mount()` 
   config:
     enabled: true
     serviceName: 'webSubmitApprovals'  # 与 web-submit 一致，一般不用改
-    timeoutMs: 120000                  # 主控不回应时的兜底时长
+    timeoutMs: 120000                  # 操作者不回应时的兜底时长
     retentionMs: 600000                # 终态记录保留时长
     notifyUrl: ''                      # 可选：新待决时 POST 到这个地址
 ```
@@ -65,7 +96,7 @@ cordis 服务 `webSubmitApprovals` 暴露，本插件 `inject` 它并 `mount()` 
 |---|---|---|---|
 | `enabled` | `true` | — | 总开关 |
 | `serviceName` | `webSubmitApprovals` | — | 宿主挂载点的 cordis 服务名 |
-| `timeoutMs` | `120000` | **毫秒** | 主控不回应时的兜底时长（1000–3600000） |
+| `timeoutMs` | `120000` | **毫秒** | 操作者不回应时的兜底时长（1000–3600000） |
 | `retentionMs` | `600000` | **毫秒** | 终态保留时长，用于区分「过期回填」与「未知请求」 |
 | `notifyUrl` | `''` | — | 可选：新待决时 POST 的地址（只是通知） |
 | `notifyTimeoutMs` | `5000` | 毫秒 | 通知单次超时 |
@@ -73,7 +104,7 @@ cordis 服务 `webSubmitApprovals` 暴露，本插件 `inject` 它并 `mount()` 
 
 **宿主监听没起来时本插件不接管**（fail closed，见下节）。
 
-## 主控怎么用
+## 操作者怎么用
 
 端点全部落在 web-submit 那台监听的 `/approvals` 前缀下，**token 就是那台
 监听的 `a2aToken` / `DSH_A2A_TOKEN`**，不是另一把。
@@ -142,7 +173,7 @@ curl http://<host>:19912/approvals/health
 | 415 | — | content-type 不是 JSON（挡浏览器简单请求） |
 
 **409 与 404 必须分开**：前者是「你晚了」，后者是「这个 id 从来不存在」。
-混成一个错误码，主控就无法判断自己的回执是慢了还是 id 填错了。
+混成一个错误码，操作者就无法判断自己的回执是慢了还是 id 填错了。
 
 ## 安全边界
 
@@ -158,7 +189,7 @@ curl http://<host>:19912/approvals/health
 |---|---|
 | 没装本插件 | 与改动前逐字一致；`/approvals/*` 一律 404 |
 | 装了但宿主监听没起来 | **不接管**审批，与没装一致，`/approvals/*` 一律 404 |
-| 桌面版有人用 | UI 弹窗照常工作，人工点击与主控回填谁先到谁赢 |
+| 桌面版有人用 | UI 弹窗照常工作，人工点击与操作者回填谁先到谁赢 |
 | `danger-full-access` 预设 | 本来就不产生审批，零变化 |
 | `/a2a` 现有调用方 | 行为、字段、鉴权逐字不变 |
 

@@ -90,19 +90,25 @@ dsh 的每个 profile 插件互相独立。**看你需要哪一层生效**：
 ### 5.2 安装步骤（每个 profile 各做一遍）
 
 ```bash
-# 1. profile 的 package.json：dependencies 加 file: 引用，
-#    dsh.profile.bundles 数组追加 "dsh-guard-turn-complete"
-# 2. profile 的 cordis.patch.yml 末尾追加：
-#      - id: dsh-guard-turn-complete
-#        name: dsh-guard-turn-complete
-#        config: {enabled: true, maxResume: 1, dryRun: false}
-# 3. 在 profile 目录装（file: 是拷贝，不是软链）
-cd ~/.dsh/profiles/<headless|web> && pnpm install
+dsh plugin --profile <headless|web> add 'github:ccwssy/dsh-plugins#path:/packages/plugin-turn-guard'
 ```
 
-本包自带 `cordis.patch.yml` 并在 `package.json` 声明 `dsh.bundle.patch`，
-所以只要进了 `dsh.profile.bundles`，bundle 层会自己插入本插件，patch 文件里
-不重复写也能生效。
+本地开发时改用绝对路径：`dsh plugin --profile <name> add 'file:/path/to/dsh-plugins/packages/plugin-turn-guard'`。
+
+`dsh plugin add` 会做两件事：把依赖写进 profile 的 `package.json`、把包名追加到
+`dsh.profile.bundles`。本包自带 `cordis.patch.yml` 并在 `package.json` 声明了
+`dsh.bundle.patch`，所以进了 `bundles` 之后 bundle 层会自己插入插件行。
+
+> ⚠️ **但要显式写配置，不能只靠 bundle 自动插入。** `dryRun` 的代码默认值是 `true`
+> （只打日志、不注入），忘写就变成「包已加载、日志正常、turn 照常 completed」——
+> 在桌面版没有控制台时连那行日志都看不到。所以 profile 的 `cordis.patch.yml` 里
+> 再追加一次显式配置：
+>
+> ```yaml
+> - id: dsh-guard-turn-complete
+>   name: dsh-guard-turn-complete
+>   config: {enabled: true, maxResume: 1, dryRun: false}
+> ```
 
 **装 web 后需重启服务才生效**（配置在启动时加载）：
 

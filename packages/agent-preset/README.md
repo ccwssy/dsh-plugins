@@ -52,19 +52,24 @@
 ## 安装
 
 `dsh plugin` 只是把参数转发给该 profile 目录里的 pnpm，所以任意 pnpm 支持的安装源都能用。
-把下面的 `<path-to-this-package>` 换成本仓里 `packages/agent-preset` 的绝对路径。
+
+### 从本仓安装（推荐）
+
+```bash
+dsh plugin --profile <profile> add 'github:ccwssy/dsh-plugins#path:/packages/agent-preset'
+```
 
 ### 从本地目录安装（开发/自用）
 
 ```bash
-dsh plugin --profile <profile> add file:/absolute/path/to/packages/agent-preset
+dsh plugin --profile <profile> add file:/absolute/path/to/dsh-plugins/packages/agent-preset
 ```
 
-### 从 npm 安装（发布后）
+`file:` 是**拷贝副本不是软链**，改完源码要 `rm -rf node_modules/dsh-agent-preset-qingyu`
+再 `pnpm install` 才会生效。
 
-```bash
-dsh plugin --profile <profile> add dsh-agent-preset-qingyu
-```
+> 本包**未发布到 npm**（`dsh-agent-preset-qingyu` 在 registry 上是 404），
+> 别照包名直接 `dsh plugin add dsh-agent-preset-qingyu`。
 
 安装会做两件事：把包写进 profile 的 `package.json` 依赖，并把包名追加到
 `dsh.profile.bundles`——后者才是让 `cordis.patch.yml` 里的插件行生效的那一步。

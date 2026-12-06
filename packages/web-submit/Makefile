@@ -1,8 +1,8 @@
 # 打包与检查目标。
 #
 # 早先这里还有 dsh-shim 的 Go 交叉编译目标（build/all/windows/linux/darwin），
-# 那套 shim 已随自研派工链路整体退役（见 docs/migration-plan-shim-to-official.md），
-# 构建目标随之删除；归档副本在 .internal/web-submit/shim-archive-20261204/。
+# 那套 in-house shim 已整体退役（0.6.11 起官方 `dsh --profile headless --json`
+# 覆盖同等能力），构建目标随之删除。
 #
 # 用法：
 #   make packcheck        # 真打一次包，核对 files 清单
