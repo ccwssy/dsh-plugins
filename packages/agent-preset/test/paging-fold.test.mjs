@@ -38,11 +38,18 @@ const CORE = ['bash', 'read', 'write', 'edit', 'grep', 'glob']
 /** The delegation entry points that must stay resident (0.4.4). */
 const NEVER_FOLDED = ['subagent', 'subagent_fork']
 
-/** The tools the shipped fold is expected to withhold. */
-const FOLDED = [
-  'a2a_call', 'create_worktree', 'list_agents', 'list_subagent_models', 'read_image',
-  'send_message', 'sidebar_open', 'wait_agent', 'working_directory',
-]
+/** The tools the shipped fold is expected to withhold (0.5.0: no `agents`). */
+const FOLDED = ['a2a_call', 'create_worktree', 'read_image', 'sidebar_open', 'working_directory']
+
+/**
+ * The delegation ORCHESTRATION family, resident since 0.5.0.
+ *
+ * It used to be folded. It is now resident because the old membership rule
+ * ("rare across sessions") is not the same question as "irrelevant to the task
+ * this preset is for", and these four are how a delegation is actually driven.
+ * Pinned explicitly so a future re-measurement cannot quietly fold them back.
+ */
+const DELEGATION_ORCHESTRATION = ['list_agents', 'list_subagent_models', 'send_message', 'wait_agent']
 
 const toolList = names => names.map(name => ({ name }))
 
@@ -92,17 +99,30 @@ test('the shipped fold withholds exactly the measured low-frequency tools', () =
 test('unrelated tools share one namespace rather than one each', () => {
   const merged = mergePatterns(DEFAULT_PAGED_TOOL_PATTERNS, DEFAULT_FOLDED_TOOL_PATTERNS)
   const groups = partitionTools(toolList(SURFACE), merged, []).inactive
-  assert.deepEqual([...groups.keys()].sort(), ['a2a', 'agents', 'misc'])
-  // One activation lifts the whole orchestration family.
-  assert.equal(groups.get('agents').length, 4)
+  // `agents` is gone from the shipped fold as of 0.5.0 — see the constant.
+  assert.deepEqual([...groups.keys()].sort(), ['a2a', 'misc'])
   assert.equal(groups.get('misc').length, 4)
+})
+
+test('the delegation orchestration family stays resident', () => {
+  // The 0.5.0 decision: rare across sessions is not the same as irrelevant to
+  // the task, and these four are the steps of driving a delegation.
+  const withheld = withheldToolNames(
+    toolList(SURFACE),
+    mergePatterns(DEFAULT_PAGED_TOOL_PATTERNS, DEFAULT_FOLDED_TOOL_PATTERNS),
+    [],
+  )
+  for (const name of DELEGATION_ORCHESTRATION) {
+    assert.ok(!withheld.includes(name), `${name} must be resident in a coding preset`)
+  }
 })
 
 test('activating a namespace returns its tools to the surface', () => {
   const merged = mergePatterns(DEFAULT_PAGED_TOOL_PATTERNS, DEFAULT_FOLDED_TOOL_PATTERNS)
-  const { resident, inactive } = partitionTools(toolList(SURFACE), merged, ['agents'])
-  assert.equal(inactive.size, 2)
+  const { resident, inactive } = partitionTools(toolList(SURFACE), merged, ['a2a'])
+  assert.equal(inactive.size, 1)
   assert.ok(resident.some(tool => tool.name === 'subagent'))
+  assert.ok(resident.some(tool => tool.name === 'list_agents'))
   assert.equal(resident.length + [...inactive.values()].flat().length, SURFACE.length)
 })
 
@@ -110,7 +130,7 @@ test('the discovery line names every folded namespace and its tools', () => {
   // A folded tool the model cannot discover is a removed tool. The activation
   // tool's description is the only place that survives the fold.
   const text = describeFold(mergePatterns(DEFAULT_PAGED_TOOL_PATTERNS, DEFAULT_FOLDED_TOOL_PATTERNS))
-  for (const namespace of ['a2a', 'agents', 'misc']) assert.ok(text.includes(`${namespace} (`), namespace)
+  for (const namespace of ['a2a', 'misc']) assert.ok(text.includes(`${namespace} (`), namespace)
   for (const name of FOLDED) assert.ok(text.includes(name), `${name} must be discoverable`)
 })
 
@@ -157,7 +177,7 @@ test('writing a never-fold tool back into the fold list does not fold it', () =>
   const { resident } = partitionTools(toolList(SURFACE), merged, [])
   for (const name of NEVER_FOLDED) assert.ok(resident.some(tool => tool.name === name), `${name} must be resident`)
   // ...and the rest of the fold still works, so this is not a blanket no-op.
-  assert.ok(withheld.includes('list_agents') && withheld.includes('a2a_call'))
+  assert.ok(withheld.includes('a2a_call') && withheld.includes('sidebar_open'))
 })
 
 test('a prefix pattern cannot reach a never-fold tool either', () => {
@@ -184,9 +204,16 @@ test('the exemption can be widened by config but never narrowed', () => {
 test('a never-fold tool is not advertised as folded', () => {
   // Discovery would otherwise name a tool that is sitting on the wire. Compared
   // per tool name, not by substring: `list_subagent_models` contains "subagent".
-  const text = describeFold(mergePatterns(DEFAULT_PAGED_TOOL_PATTERNS, [...DEFAULT_FOLDED_TOOL_PATTERNS, 'agents@subagent']))
+  // The orchestration family is added to the fold here on purpose: it is
+  // resident BY DEFAULT now, so only an explicit entry proves the point.
+  const withAgents = [
+    ...DEFAULT_FOLDED_TOOL_PATTERNS,
+    'agents@subagent', 'agents@list_agents', 'agents@list_subagent_models',
+  ]
+  const text = describeFold(mergePatterns(DEFAULT_PAGED_TOOL_PATTERNS, withAgents))
   const advertised = [...text.matchAll(/\(([^)]*)\)/g)].flatMap(match => match[1].split(',').map(name => name.trim()))
   for (const name of NEVER_FOLDED) assert.ok(!advertised.includes(name), `${name} must not appear in the fold line`)
+  // Once explicitly folded, the orchestration tools are advertised normally.
   assert.ok(advertised.includes('list_agents'))
   assert.ok(advertised.includes('list_subagent_models'))
 })

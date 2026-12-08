@@ -206,7 +206,17 @@ function readBlockScalar(lines, tokens, start, parentIndent, marker, line) {
   return [text, index]
 }
 
-/** Split \`key: rest\`, or undefined when the content is not a mapping entry. */
+/**
+ * Split `key: rest`, or undefined when the content is not a mapping entry.
+ *
+ * A QUOTED KEY IS UNQUOTED. The scan below already tracks quotes so that a `:`
+ * inside a quoted key does not end it, but the key it returned kept the quote
+ * characters — so `'.go': go` produced the key `'.go'` (five characters, quotes
+ * included) instead of `.go`. That silently breaks any consumer matching on the
+ * key text: `dsh-lsp-stdio` looks up file extensions by exact key, so a quoted
+ * extension map would match nothing and every LSP query would answer "no
+ * provider for this file".
+ */
 function splitKey(content) {
   let quote
   for (let index = 0; index < content.length; index += 1) {
@@ -220,12 +230,28 @@ function splitKey(content) {
       continue
     }
     if (character === ':' && (index === content.length - 1 || /\s/.test(content[index + 1]))) {
-      const key = content.slice(0, index).trim()
-      if (key === '') return undefined
-      return { key, rest: content.slice(index + 1).trim() }
+      const raw = content.slice(0, index).trim()
+      if (raw === '') return undefined
+      return { key: unquoteKey(raw), rest: content.slice(index + 1).trim() }
     }
   }
   return undefined
+}
+
+/**
+ * Strip one matching pair of quotes from a mapping key.
+ *
+ * Only an ENCLOSING pair is removed; a key such as `it's` therefore survives
+ * untouched. Both quote styles are accepted because YAML allows either.
+ * @param raw - the trimmed key text as written.
+ * @returns the key without its enclosing quotes.
+ */
+function unquoteKey(raw) {
+  const first = raw[0]
+  if ((first === "'" || first === '"') && raw.length >= 2 && raw[raw.length - 1] === first) {
+    return raw.slice(1, -1)
+  }
+  return raw
 }
 
 /** Parse the mapping whose entries sit at exactly \`indent\`. */

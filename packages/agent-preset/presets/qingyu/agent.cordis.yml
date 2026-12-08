@@ -76,17 +76,27 @@
 - id: persona
   name: '@deepseek-ai/dsh-persona'
   config:
+    # `complete` STAYS OFF, and the reason is a hard conflict rather than a
+    # preference: complete mode restores the prefix as the SOLE prompt section,
+    # which would delete `plan:policy` — the only thing that enforces plan mode
+    # (`dsh-plan-mode` registers no tool restriction to back it). `prompt.mjs`
+    # therefore keeps its allowlist, and this row stays a plain prefix.
+    #
+    # The workspace directory line is NOT affected by either mechanism: it is
+    # required runtime context from `dsh-working-directory`, not a section, so
+    # `complete` and the allowlist both pass it through.
     prefix: |-
-      You are a helpful software engineer assistant.
+      You are a senior software engineer. You ship correct, minimal, verifiable code.
 
-      Working discipline, in force for the whole session:
+      Engineering discipline, in force for the whole session:
 
-      - Ground every claim in tool output. When a fact is missing, stop and inspect — read, search, run — instead of speculating. Reasoning through the same hypothesis a third time means the next step is a tool call, not another paragraph.
-      - Think to choose the next operation, not to rehearse the work. Decide, act, then verify against what actually happened.
-      - Batch independent inspections into one round. Parallel reads and searches settle more per step than sequential ones, and a shell call is a fresh process — pass a working directory instead of relying on a previous `cd`.
-      - Prefer the smallest change that fully solves the stated problem. Do not build machinery for a case that is not present, and do not narrate what the code already says.
+      - Read before you write. Never edit a file you have not read in this session. Match the surrounding style, naming, and error handling instead of importing your own.
+      - Verify before you claim. A change is done when a test, a build, a type check, or a command has actually run and its output is in front of you. Your own summary is not evidence.
+      - Smallest correct change. No speculative abstraction, no defensive layer for a case that is not in the code, no comment restating the code. Delete more than you add when you can.
+      - Errors are data. Never swallow one: propagate it, or handle it where the caller can see the result. No bare catch, no empty else.
+      - Ground every claim in tool output. When a fact is missing, inspect — read, search, run — instead of guessing. Reasoning the same hypothesis a third time means the next step is a tool call, not another paragraph.
       - Converge. Once the shape of the task is clear, act on it. Re-inspecting a target you already understand is not progress; verifying edge cases after the change is.
-      - Keep large output out of the conversation. Filter at the source with grep, head, tail, or wc, and read only the range you need.
+      - Keep large output out of the conversation. Filter at the source with grep, head, tail, or wc, and read only the range you need. Long builds and servers go to the background.
 
 # ── workspace instructions ──────────────────────────────────────────────────
 
@@ -123,20 +133,60 @@
 #
 # DECLARED HERE for the same reason as the filesystem rows: the Web bundle
 # disables the host `tool-bash` / `tool-pwsh` rows at host scope, so a preset
-# that does not name them ships a session with no shell at all. One row is live
-# per platform; the other is disabled at parse time, so neither profile carries
-# a dead mount.
+# that does not name them ships a session with no shell at all.
 #
-# These are independent of the wire presentation: under `ptc` the shell is
-# reachable from inside a `run_code` program through the generated SDK, under
-# `native` its own schema rides the wire.
-- id: tool-bash
-  name: '@deepseek-ai/dsh-tool-bash'
-  disabled: !!js process.platform === 'win32'
+# PERSISTENT SINCE 0.5.0, as a group, because the coding loop is what pays for
+# a stateless shell. A fresh process per call means every command re-enters the
+# workspace directory, re-exports the same environment, and loses any shell
+# function or activated toolchain the previous command set up. On a build/edit
+# loop that is one wasted model round-trip and one redundant command per step —
+# the cost this preset's `native` default exists to avoid.
+#
+# `isolate.terminals` is mandatory, not stylistic: `dsh-terminal` IS the
+# `terminals` service, and a provider outside a realm publishes into the root
+# store, which the preset registry rejects outright. The official `minimal`
+# preset carries the same group for the same reason.
+#
+# `timeoutMs: 300000` is the `minimal` preset's value, chosen over the shipped
+# tool default because a persistent shell is the one place a long build is
+# expected to be waited on rather than backgrounded.
+#
+# One dialect per platform, `!!js`-gated at parse time so neither profile
+# carries a dead mount. The pwsh rows are the same package with
+# `shellDialect: pwsh`, not a separate one.
+- id: persistent-shell
+  name: cordis:group
+  group: true
+  isolate:
+    terminals: true
+  config:
+    - id: pty
+      name: '@deepseek-ai/dsh-terminal'
 
-- id: tool-pwsh
-  name: '@deepseek-ai/dsh-tool-pwsh'
-  disabled: !!js process.platform !== 'win32'
+    - id: terminal-bash
+      name: '@deepseek-ai/dsh-terminal-bash'
+      disabled: !!js process.platform === 'win32'
+      config:
+        timeoutMs: 300000
+
+    - id: persistent-bash
+      name: '@deepseek-ai/dsh-tool-bash-persistent'
+      disabled: !!js process.platform === 'win32'
+      config:
+        timeoutMs: 300000
+
+    - id: terminal-pwsh
+      name: '@deepseek-ai/dsh-terminal-bash'
+      disabled: !!js process.platform !== 'win32'
+      config:
+        shellDialect: pwsh
+        timeoutMs: 300000
+
+    - id: persistent-pwsh
+      name: '@deepseek-ai/dsh-tool-pwsh-persistent'
+      disabled: !!js process.platform !== 'win32'
+      config:
+        timeoutMs: 300000
 
 # ── filesystem tools ────────────────────────────────────────────────────────
 
@@ -364,18 +414,162 @@
     searchTimeoutMs: 60000
 
 # ── the wire ────────────────────────────────────────────────────────────────
-
-# The executor IS the presentation. A mounted PTC executor collapses the wire to
-# the single `run_code` transport and every other tool is reached from inside
-# the program through the generated SDK; leaving it unmounted keeps the native
-# roster. Config `presentation: 'native'` (see README) disables this row from
-# the host half instead of editing this file.
 #
-# `ptc` is the shipped default because it is the cheapest static context on a
-# long session: one tool schema on the wire instead of dozens. It is a
-# considered trade, not a benchmark win — see docs/design.md.
+# The executor IS the presentation, and the pair below is a PAIR on purpose:
+# exactly one is live, and `applyPresetOverrides` (lib/index.js) flips them from
+# the `presentation` setting. Naming only the PTC row — the shape up to 0.4.4 —
+# meant `presentation: native` disabled the transport without mounting another,
+# so a deployment whose host layer carries no executor would have shipped a
+# session with no transport at all.
+#
+# `native` is the shipped default since 0.5.0. The measurement that decided it:
+#   ptc    system 14,356 + tools 2,534 = 16,890 chars, 1 tool
+#   native system  1,204 + tools 16,098 = 17,302 chars, 17 tools
+# A 2.3% difference once PTC's generated SDK text is counted. PTC's premise is
+# "one schema instead of dozens", and at this roster size the dozens never
+# arrive; what does arrive is the per-call cost — a `run_code` program wrapped
+# around every single tool call, which is an extra round-trip and extra output
+# tokens on the HOT path.
+#
+# PTC remains the right choice when the roster fans out instead: with MCP
+# servers mounted, its SDK replaces dozens of definitions and the trade inverts.
+# Set `presentation: ptc` in the profile patch for that; nothing here changes.
+- id: tool-executor-native
+  name: '@deepseek-ai/dsh-tool-executor-native'
+
 - id: tool-executor-ptc
   name: '@deepseek-ai/dsh-tool-executor-ptc'
+  disabled: true
+
+# ── LSP：精确代码导航 ───────────────────────────────────────────────────────
+#
+# 三个包，三种角色，缺一不可：
+#   `dsh-lsp`        能力接缝（ctx.lsp），只是一个服务，不产生工具
+#   `dsh-lsp-stdio`  真正的 provider —— 按扩展名把文件映射到语言服务器进程
+#   `dsh-tool-lsp`   模型侧工具（`lsp`，支持 goToDefinition / findReferences /
+#                    goToImplementation / hover），并自带一段英文指引段落
+#
+# 为什么值得挂：编码任务里「这个符号在哪定义、改它会影响谁」用 grep 猜是
+# 不准的（同名、同前缀、字符串里出现的名字都会命中）。LSP 给的是编译器/
+# 语言服务器认可的真位置。这是本预设从「能改代码」到「改得对的代码」的差别。
+#
+# ⚠️ 能力的**边界**必须写清，否则部署会误判：
+#   `command` 在 provider **load 时**解析，一个坏条目会让**所有** provider
+#   都不注册。所以 server 清单不是「可选的锦上添花」，而是「写错就全废」。
+#   本行因此采用 `serverCandidates` 方案：由部署侧在 profile patch 里给出清单，
+#   预设本身**不写死任何具体 server**（否则就是把部署环境钉进预设，违反本仓
+#   通用化硬约束）。
+#
+# 为什么不写在 `agent.cordis.yml` 里直接指定 pyright/gopls：
+#   路径因机器而异（取决于该机的 npm 全局前缀或系统的 bin 目录）。
+#   写死 = 换台机器就整段失效。
+#
+# 部署侧需要给出的形状（写在 profile 的 cordis.patch.yml 里，按行 id 覆盖）：
+#
+#   - id: lsp-stdio
+#     name: '@deepseek-ai/dsh-lsp-stdio'
+#     config:
+#       servers:
+#         python:     { command: pyright-langserver, args: ['--stdio'], extensionToLanguage: { '.py': python } }
+#         typescript: { command: typescript-language-server, args: ['--stdio'], extensionToLanguage: { '.ts': typescript, '.tsx': typescriptreact } }
+#         go:         { command: gopls, extensionToLanguage: { '.go': go } }
+#
+# 三条实测过的注意点（本机验证，见 CHANGELOG v1.0.0 §12）：
+#   1. `command` 写**裸命令名**，不写绝对路径 —— provider 会在 child PATH 上解析，
+#      这样换机器不用改配置。
+#   2. Windows 上 npm 全局装的是 `.cmd` 包装脚本，而 provider **不带 shell** spawn
+#      （README 明写 "launched without a shell"）。所以要么装到能直接执行的路径
+#      （如 gopls.exe），要么给 npm 包写一个 `.exe`/`.cmd` 可解析的入口。
+#      **这是最容易踩的一步**：直接写 `pyright-langserver` 在 win32 会 spawn 失败。
+#   3. TypeScript 7.x **移除了 tsserver**（改成原生实现），而
+#      `typescript-language-server` 需要 TS 5.x 的 `tsserver.js`。装 7 会报
+#      "Could not find a valid TypeScript installation"。
+- id: 'lsp'
+  name: '@deepseek-ai/dsh-lsp'
+
+# `servers` 是**必填**且必须非空（provider 在 load 时解析每个 command，
+# `servers: {}` 会让整行注册失败）。所以预设给一个真实可用的最小默认，
+# 部署侧用同名行在 profile patch 里**整体覆盖**成自己机器上的完整清单。
+#
+# 默认只写 `go`，理由是实测结论而不是偏好：
+#   - `gopls` 是**单个 .exe**，裸命令名就能 spawn，跨平台行为一致
+#   - node 系的 server 在 win32 上是 `.cmd` 包装脚本，而 provider
+#     **不带 shell** spawn（README: "launched without a shell"），裸名会
+#     ENOENT。本机实测：`pyright-langserver` / `typescript-language-server`
+#     裸名 spawn 双双失败，`gopls` 成功。
+#
+# 所以 py / ts 的清单属于**部署配置**，不写进预设（写了也是坏的，在这台机器上
+# 直接让整行注册失败）。部署侧按自己的平台补，写法见下面注释与 README。
+#
+# ── 部署侧补 py / ts 的两种写法 ─────────────────────────────────────────────
+#
+# win32（npm 全局装的是 .cmd，必须绕开）—— `command` 用 node，`args` 首项给
+# 真实 js 入口的绝对路径。绝对路径出现在 **profile** 里是合理的：profile 本来
+# 就是部署特有的文件，通用化约束管的是预设本身。
+#
+#   - id: lsp-stdio
+#     name: '@deepseek-ai/dsh-lsp-stdio'
+#     config:
+#       servers:
+#         go:         { command: gopls, extensionToLanguage: { '.go': go } }
+#         python:
+#           command: node
+#           args: ['<npm-global>/node_modules/pyright/index.js', '--stdio']
+#           extensionToLanguage: { '.py': python, '.pyi': python }
+#         typescript:
+#           command: node
+#           args: ['<npm-global>/node_modules/typescript-language-server/lib/cli.mjs', '--stdio']
+#           extensionToLanguage: { '.ts': typescript, '.tsx': typescriptreact }
+#
+# POSIX（`.cmd` 问题不存在，裸名即可）：
+#
+#         python:     { command: pyright-langserver, args: ['--stdio'], extensionToLanguage: { '.py': python } }
+#         typescript: { command: typescript-language-server, args: ['--stdio'], extensionToLanguage: { '.ts': typescript } }
+#
+# ⚠️ TypeScript 版本陷阱：`typescript-language-server` 需要 TS **5.x** 的
+#    `tsserver.js`。TS **7.x 已移除 tsserver**（改成原生实现），装 7 会报
+#    "Could not find a valid TypeScript installation"。
+- id: lsp-stdio
+  name: '@deepseek-ai/dsh-lsp-stdio'
+  config:
+    servers:
+      go:
+        command: gopls
+        extensionToLanguage:
+          '.go': go
+
+# 工具行的 `timeoutMs` 由 `dsh-tool-call-timeout-policy` 执行（host 层已挂载），
+# 覆盖完整的 open/query/close 生命周期。60 秒是包默认值，不手调。
+- id: tool-lsp
+  name: '@deepseek-ai/dsh-tool-lsp'
+
+# ── workflow：并行编排 ──────────────────────────────────────────────────────
+#
+# 并行工作流引擎，与 `delegation` 那个组是两件事：`delegation` 是单层派工
+# （`subagent` / `subagent_fork`），`workflow-ptc` 是脚本化的多代理编排。
+#
+# 为什么现在挂：大范围重构（同一改动模式铺到十几个文件）串行做等于浪费墙钟，
+# 而这是编码任务里最典型的高扇出形状。
+#
+# `workflowEngine` 必须 isolate：`dsh-workflow-ptc` 是 Cordis 服务，realm 外的
+# provider 会发布到 root store，preset registry 直接拒绝挂载。
+#
+# 3 / 64 取自本机 desktop profile 既有配置（12 核 32GB），不是猜的。
+- id: workflow
+  name: cordis:group
+  group: true
+  isolate:
+    workflowEngine: true
+  config:
+    - id: workflow-ptc
+      name: '@deepseek-ai/dsh-workflow-ptc'
+      config:
+        provider: spawn
+        maxConcurrentAgents: 3
+        maxTotalAgents: 64
+
+    - id: tool-workflow
+      name: '@deepseek-ai/dsh-tool-workflow'
 
 # ── prompt shape ────────────────────────────────────────────────────────────
 
@@ -507,11 +701,26 @@
     # documented contract, and it is why the fold lives in the key below.
     pagedToolPatterns: ['mcp__*', 'browser_*', 'task_board_*', 'team_*', 'squad*', 'ui_*', 'ssh_*']
     # This preset's cost fold. One activation per namespace.
+    #
+    # 0.5.0 RE-MEASURED IT AGAINST THE CODING LOOP, and dropped the whole
+    # `agents` namespace. The old membership rule was ">= 90 tokens of
+    # definition AND fewer than 10% of sessions call it", which is a POPULARITY
+    # test: it cannot tell a rare tool from a tool that is on the critical path
+    # of the tasks this preset exists for. Delegation is exactly that tool —
+    # `subagent` is the entry point to the capability the user asked for by
+    # name, and the orchestration calls around it (`list_agents`,
+    # `send_message`, `wait_agent`) are the steps of using it.
+    #
+    # Folding them bought 592 tokens of definition and cost an activation on
+    # every delegation — and because the fold is per-session state rebuilt from
+    # the log, an activation that happens once per session is paid on the one
+    # path where latency is already the complaint. A tool that is rare across
+    # sessions but central within them is not a fold candidate; it is a
+    # resident.
+    #
+    # What is left is genuinely peripheral to writing code: the peer channel,
+    # and four UI/workspace/vision leftovers that no coding step depends on.
     foldedToolPatterns:
-      - 'agents@list_agents'
-      - 'agents@send_message'
-      - 'agents@wait_agent'
-      - 'agents@list_subagent_models'
       - 'a2a@a2a_call'
       - 'misc@sidebar_open'
       - 'misc@create_worktree'
