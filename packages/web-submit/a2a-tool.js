@@ -64,6 +64,55 @@ export function resolvePeer(config, peer, io = {}) {
   return { url, token };
 }
 
+// ── SSE 读取器（2026-12-08）──────────────────────────────────────────────
+// A2A `message/stream` 的响应是一条 SSE 流：服务器周期性发 `: keepalive`
+// 注释行保活，任务结束时发一个带 result/error 的 data 事件。
+//
+// 为什么不能直接 `await response.text()`：那会等到**流关闭**才返回，
+// 期间我们看不见任何字节，无法区分「对端在算」和「对端死了」。
+//
+// `onActivity` 在每个字节到达时调用（含心跳），调用方用它重置空闲计时器 ——
+// 这就是「心跳 → 不超时」的全部机制。
+//
+// 只解析 data 行；注释行（以 `:` 开头）与空行按 SSE 规范忽略，但它们**已经
+// 触发了 onActivity**，所以保活语义成立。
+function readSse(stream, { onActivity, parse }) {
+  return (async () => {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        // 任何一个 chunk 到达就算活跃 —— 心跳行也是 chunk。
+        onActivity();
+        buffer += decoder.decode(value, { stream: true });
+
+        let cut;
+        while ((cut = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, cut).replace(/\r$/, "");
+          buffer = buffer.slice(cut + 1);
+          if (line === "" || line.startsWith(":")) continue;
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (payload === "" || payload === "[DONE]") continue;
+          let parsed;
+          try {
+            parsed = parse(payload);
+          } catch {
+            continue; // 非 JSON 的 data 行（对端日志混入）不该炸掉整条流
+          }
+          if (parsed !== void 0) return parsed;
+        }
+      }
+      return void 0;
+    } finally {
+      try { reader.releaseLock(); } catch { /* 已释放 */ }
+    }
+  })();
+}
+
 /** Join the text parts of one A2A artifact. */
 function artifactText(artifacts) {
   const texts = [];
@@ -111,29 +160,136 @@ export async function callPeer(options) {
   const headers = { "content-type": "application/json" };
   if (target.token !== "") headers.authorization = "Bearer " + target.token;
 
-  // Two deadlines compose: this call's own timeout and the caller's signal.
-  const signals = [AbortSignal.timeout(timeoutMs)];
+  // ── 为什么不用固定超时（2026-12-08）──────────────────────────────────────
+  // 旧实现 AbortSignal.timeout(timeoutMs) 是**绝对 deadline**，不看数据是否
+  // 还在流动。对端正常处理 20 分钟也会在第 10 分钟被砍断，报「fetch failed」，
+  // 而真相是任务好好跑着（实测：对端 1415.6s 完成并写了 6385 字答复，
+  // 连接早被我们自己掐了）。
+  //
+  // 改为**空闲超时**（idle timeout）：只要还在收心跳就一直等。语义变成
+  // 「10 分钟没有任何字节」才叫失联 —— 这才是超时该表达的意思。
+  //
+  // 前提是对端走 message/stream（SSE）：9901 每 5 秒发一行 `: keepalive`。
+  // message/send 是同步阻塞响应，没有保活可言，只能靠绝对 deadline。
+  let response;
+  let body;
+  let idleTimer;
+  let idleFired = false;
+  const abort = new AbortController();
+  const touch = () => {
+    if (idleTimer !== void 0) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idleFired = true;
+      abort.abort();
+    }, timeoutMs);
+  };
+
+  // 调用方的取消信号独立于空闲计时器。
+  const signals = [abort.signal];
   if (options.signal !== undefined) signals.push(options.signal);
   const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
 
-  let response;
-  let body;
   try {
+    touch();
     response = await fetch(target.url, {
       method: "POST",
-      headers,
-      body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method: "message/send", params }),
+      headers: { ...headers, accept: "text/event-stream, application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method: "message/stream", params }),
       signal,
     });
-    body = await response.text();
+
+    if (!response.ok) {
+      body = await response.text();
+    } else if (response.headers.get("content-type")?.includes("text/event-stream")
+               && response.body) {
+      // SSE：逐行读，心跳行（`: keepalive`）只重置空闲计时器，不产出结果。
+      //
+      // 关键（2026-12-08 实测 9901 的真实事件序列）：终态**不是**单个 result
+      // 事件，而是散在多个 statusUpdate/artifactUpdate 里：
+      //   result.task.status.state = SUBMITTED      ← 有 result，但非终态
+      //   result.statusUpdate.status.state = WORKING
+      //   : keepalive
+      //   result.artifactUpdate.artifact.parts[].text = "OK"   ← 正文在这里
+      //   result.statusUpdate.status.state = COMPLETED         ← 这才算完
+      //   : done
+      // 所以判据是「状态进终态」，不是「有 result 字段」—— 后者会让调用方
+      // 在 SUBMITTED 就返回一个空答复。
+      const TERMINAL = new Set([
+        "TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED",
+        "completed", "failed", "canceled",
+      ]);
+      const texts = [];
+      const result = await readSse(response.body, {
+        onActivity: touch,
+        parse: (payload) => {
+          const parsed = JSON.parse(payload);
+          if (parsed && parsed.error) return parsed;
+
+          const r = parsed && parsed.result;
+          if (!r) return void 0;
+
+          // 正文：artifactUpdate.artifact.parts[].text
+          const art = r.artifactUpdate && r.artifactUpdate.artifact;
+          if (art && Array.isArray(art.parts)) {
+            for (const p of art.parts) {
+              if (p && typeof p.text === "string" && p.text !== "") texts.push(p.text);
+            }
+          }
+          // 兼容：一次性给全 artifacts 的对端
+          if (Array.isArray(r.artifacts)) {
+            for (const a of r.artifacts) {
+              if (a && Array.isArray(a.parts)) {
+                for (const p of a.parts) {
+                  if (p && typeof p.text === "string" && p.text !== "") texts.push(p.text);
+                }
+              }
+            }
+          }
+
+          // 状态：从 statusUpdate.status 或 task.status 取
+          const st = (r.statusUpdate && r.statusUpdate.status)
+                  || (r.task && r.task.status)
+                  || (r.status && typeof r.status === "object" ? r.status : null);
+          const state = st && typeof st.state === "string" ? st.state : "";
+          if (!TERMINAL.has(state)) return void 0;   // 非终态，继续读
+
+          return {
+            jsonrpc: "2.0",
+            id: parsed.id,
+            result: {
+              status: { state },
+              artifacts: texts.length > 0 ? [{ parts: texts.map((t) => ({ text: t })) }] : [],
+            },
+          };
+        },
+      });
+      clearTimeout(idleTimer);
+      idleTimer = void 0;
+      if (result !== void 0) {
+        body = JSON.stringify(result);
+        response = { ok: true, status: response.status, headers: response.headers };
+      } else {
+        throw new Error("SSE 流结束但没有任何终态事件（result/error），对端可能异常关闭");
+      }
+    } else {
+      // 对端不支持 SSE，退回同步响应（老桥/老 Hermes 兼容）。
+      body = await response.text();
+    }
   } catch (error) {
+    if (idleTimer !== void 0) clearTimeout(idleTimer);
     const message = String((error && error.message) || error);
-    const timedOut = error && (error.name === "TimeoutError" || message.toLowerCase().includes("timeout"));
+    const timedOut = idleFired
+      || (error && error.name === "TimeoutError")
+      || message.toLowerCase().includes("timeout");
     throw new Error(
       'A2A peer "' + options.peer + '" at ' + target.url + " " +
-        (timedOut ? "timed out after " + String(timeoutMs) + " ms" : "could not be reached") +
+        (timedOut
+          ? "idle for " + String(timeoutMs) + " ms with no data or keepalive"
+          : "could not be reached") +
         ": " + message,
     );
+  } finally {
+    if (idleTimer !== void 0) clearTimeout(idleTimer);
   }
 
   if (!response.ok) {
