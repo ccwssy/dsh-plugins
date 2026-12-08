@@ -1,10 +1,15 @@
 # dsh-agent-preset-qingyu（青羽模式）
 
 一个给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）用的
-**极简 agent 预设**：把系统提示压到一小段通用 persona，把工具面收成一个传输工具，
-再把 MCP 这类高扇出工具族按需分页。目标只有一个——**长任务里每个请求的静态上下文尽量小**。
+**编程专家 agent 预设**：人格写死编码质量标准，工具面走原生直调，
+shell 持久化跨命令保状态，高扇出工具族按需分页。
 
 预设 id 固定为 `qingyu`，显示名「青羽模式」。
+
+> **提示词语言：全部英文。** persona、plan 模式策略段、工作区目录行、指令注入引导语与
+> `tool_activate` 文案统一用英文。中文化试过一轮并撤回——中文一字约一 token，
+> 而英文约四字符一 token，`/4` 口径量中文会低估约 4 倍，换算后中文并不更省。
+> 实测数据与撤回理由见 CHANGELOG v1.0.0 §15。
 
 ---
 
@@ -12,14 +17,16 @@
 
 | 机制 | 效果 |
 |---|---|
-| 极简 persona | 系统提示只剩「persona + 工作区目录」，其余 harness 段落（身份、web 说明、文件引用、结构化输出、工具指南）全部不进模型 |
-| 会话级工具呈现 | 默认 `ptc`：线上只有一个 `run_code`，其它工具从程序内经生成的 SDK 调用 |
+| 编程专家人格 | 1,348 字符，只写模型默认**不会做对**的事：先读后写、先验证再宣称、最小正确改动、错误必须传播、结论要有工具输出支撑 |
+| 原生工具呈现 | 默认 `native`：工具 schema 直接上线，**每次调用零包装**。`ptc` 仍可选，适合挂 MCP 后工具面扇出的部署 |
+| 持久化 shell | `dsh-terminal` + `dsh-tool-*-persistent` 组：状态跨命令保持，免去每条命令重进目录、重导环境变量。`timeoutMs=300000` |
 | 工具分页 | 匹配 `mcp__*` / `browser_*` / `task_board_*` / `team_*` / `squad*` / `ui_*` / `ssh_*` 七族前缀的工具默认不在会话可见面上，用 `tool_activate` 按需拉回（LRU 上限 3）。族没挂到就匹配不到，无副作用 |
-| 成本折叠 | 本预设把 9 个「定义重、调用少」的低频工具折进同一套分页机制（`agents` / `a2a` / `misc` 三个 namespace），首请求工具面 27 → 18；`subagent` / `subagent_fork` 等入口由**代码层**硬保护，永不折叠 |
+| 成本折叠 | 把 5 个「定义重、与编码主路径无关」的工具折进分页（`a2a` / `misc` 两个 namespace）。**派工编排族已常驻**，见下文 |
+| **精确代码导航** | `lsp` 工具：`goToDefinition` / `findReferences` / `goToImplementation` / `hover`。grep 猜不准的符号关系（同名、同前缀、字符串里出现的名字）由语言服务器给真位置。三个行：`dsh-lsp`（接缝）+ `dsh-lsp-stdio`（provider）+ `dsh-tool-lsp`（工具） |
+| **并行编排** | `workflow` 组（`isolate.workflowEngine`）：`workflow-ptc`（3 并发 / 64 总数）+ `tool-workflow`。适合「同一改动模式铺到十几个文件」的高扇出重构 |
 | 自带注册器 | 插件激活时把 `presets/qingyu/` 注册进 harness 的 agent-preset registry，**不用手抄任何插件行到 profile** |
 | 工作区指令 | 自己声明 `agent-instructions` 行：`.git` 项目根到会话 cwd 的每层 `AGENTS.md`/`CLAUDE.md`（含 `.local.md`）+ 用户全局 `~/.dsh/AGENTS.md`，按 `instructionsMaxBytes` 分链预算 |
 | 文件工具 | 自己声明 `tool-fs` + `tool-fs-search` 行：`read` / `write` / `edit` / `glob` / `grep` / **`read_image`**。Web bundle 会在 host scope 关掉这两行，不自行声明的话 web profile 的会话**没有任何文件工具**（连图片都读不了） |
-| 命令执行 | 自己声明 `tool-bash` / `tool-pwsh` 两行，`disabled` 用 `!!js` 按平台二选一（Linux/macOS 挂 bash，Windows 挂 pwsh）。同因：Web bundle 在 host scope 关掉这两行，不声明 = 会话里没有 shell |
 | 派工 | 自己声明 `delegation` 组行：`tool-subagent-control`（`list_agents` / `send_message` / `wait_agent`）、`tool-subagent`（`subagent`，`modelSelection` + `modelDiscovery`）、`tool-subagent-fork`（`subagent_fork`）。不声明 = 只能 shell 拉起第二个 dsh 进程，子会话不在当前代理树里 |
 | 任务清单 | 自己声明 `tool-todo` 行：`todo_write`。同因：Web bundle 在 host scope 关掉这行，不声明 = 会话**没有任务清单工具**，只能把计划写在正文里 |
 | Web 工具 | 自己声明 `tool-web` 行：`web_fetch` / `web_search`。Web bundle 同样在 host scope 关掉，不声明 = 无法抓网页 |
@@ -29,12 +36,37 @@
 | plan 模式 | 自己声明 `planning` 组（`isolate.planMode`）：`plan-mode` 行。`dsh-plan-mode` 是 Cordis 服务，必须包在 `isolate` 组里，否则 preset registry 直接拒绝挂载 |
 | 压缩 | 自己声明 `compaction` 组（`isolate.compaction` + `toolResultPruner`）：`compaction-basic`、`command-compact`、`tool-result-pruner`。两个都是服务，同样必须进 realm。不声明 = 长会话无法自我压缩 |
 
-实测（同一任务、同一 profile，仅换预设）：系统提示 **62,750 → 26,505 字符（42.2%）**，
-线上工具条数 **23 → 1（4.3%）**，单次任务总 token **38,164 → 17,758（46.5%）**。
-完整数字与测量方法见 [`docs/design.md`](docs/design.md)。
+### 为什么默认是 `native` 而不是 `ptc`（v1.0.0）
 
-> 对照基线 `liangshen` 已于 2026-11-30 下线（从 web profile 的 `bundles` 移除）。
-> 上面的比值是**它下线前的历史实测**，不再可复现；复现对照需要自己装一个基线预设。
+本机 web profile 上同任务、同模型的对照实测：
+
+| 呈现 | system 字符 | tools 字符 | 合计 | 工具数 | 首轮 token |
+|---|---|---|---|---|---|
+| `ptc` | 14,356 | 2,534 | 16,890 | 1 | 6,834 |
+| `native` | 1,204 | 16,098 | 17,302 | 17 | 6,995 |
+
+**只差 2.3%。** PTC 的前提是「一张 schema 代替几十张」，但在本预设的工具面规模下
+「几十张」根本不出现，省下的定义被它自己的生成式 SDK 文本抵掉了。
+而它留下的是必付成本：**每次工具调用都要在 `run_code` 里包一层程序**，多一次模型往返、
+多一份输出 token，全在热路径上。
+
+`ptc` 仍是正确选择，但**只在工具面真的扇出时**（挂 MCP 服务器）。那种部署在 profile patch 里
+设 `presentation: ptc` 即可。README 旧版引用的 62,750 → 26,505 字符对照是 0.1.0 时代
+对 `liangshen` 的历史实测，**line 已不可复现**，不要拿它当本版依据。
+
+### 派工编排族为什么不折叠（v1.0.0）
+
+旧判据是「定义 ≥ 90 token **且** 调用它的会话 < 10%」——**这是个流行度测试**，
+分不清「冷门工具」与「在本预设所服务的任务里处于主路径上的工具」。
+
+折叠 `agents` 族（`list_agents` / `send_message` / `wait_agent` / `list_subagent_models`）
+省下 592 token 定义，代价是**每次派工多一次激活**；而折叠是每会话从日志重建的状态，
+激活一次付一次，恰好付在延迟本就是抱怨点的路径上。
+
+**跨会话罕见、但在会话内是核心的工具，不是折叠候选，是常驻。**
+
+`subagent` / `subagent_fork` 的**代码层硬保护**（`DEFAULT_NEVER_FOLD_TOOL_PATTERNS`）保持不变：
+那是**入口**，与「编排工具退出折叠」是两件事。编排工具只是罕见，部署仍可自行折叠；入口不行。
 
 ---
 
@@ -176,9 +208,9 @@ zstd -dc ~/.dsh/sessions/<cwd-key>/session-*/session.v4.jsonl.zstd \
 | 键 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `enabled` | boolean | `true` | 是否把预设声明进 registry。`false` = 从 roster 移除，不动其它插件 |
-| `presentation` | `'ptc'` \| `'native'` | `'ptc'` | `ptc`：线上只有 `run_code`；`native`：原生工具清单。切换会禁用/启用 `tool-executor-ptc` 行 |
+| `presentation` | `'native'` \| `'ptc'` | `'native'` | `native`：工具 schema 直接上线，零包装；`ptc`：线上只有 `run_code`，其它工具从程序内经生成的 SDK 调用。**两个执行器成对声明、择一启用**，切换不会留下没有传输的会话 |
 | `personaPrefix` | string | 见 `presets/qingyu/agent.cordis.yml` | 直接替换 persona 正文。想换成自己的话就用它，别改包内文件 |
-| `pagedToolPatterns` | string[] | `['mcp__*']` | **部署**族的 glob，命中且未激活的工具不进会话可见面。profile 传值会**整体替换**本行默认值（这是本键的约定）。传 `[]` 关闭分页 |
+| `pagedToolPatterns` | string[] | `['mcp__*']` 起步的七族 | **部署**族的 glob，命中且未激活的工具不进会话可见面。profile 传值会**整体替换**本行默认值（这是本键的约定）。传 `[]` 关闭分页 |
 | `foldedToolPatterns` | string[] | 见下表 | 本预设的**成本折叠**，`ns@prefix*` / `ns@name` 形式，同 namespace 一次激活。**没有 profile 键写它**，所以覆盖 `pagedToolPatterns` 不会把它冲掉。传 `[]` 只关折叠、保留部署分页 |
 | `neverFoldToolPatterns` | string[] | `['subagent','subagent_fork']` | **追加**到永不折叠白名单。只增不减：内置那两个由 `paging.mjs` 的 `DEFAULT_NEVER_FOLD_TOOL_PATTERNS` 保证，传 `[]` 也不会放开。条目是工具名或 `prefix*`，按**工具名**匹配（`agents@subagent` 这种折叠写法里带 namespace 也一样命中） |
 | `maxActiveNamespaces` | integer >= 1 | `3` | 同时激活的命名空间上限，超出按 LRU 驱逐 |
@@ -189,22 +221,28 @@ zstd -dc ~/.dsh/sessions/<cwd-key>/session-*/session.v4.jsonl.zstd \
 | `presetInstructionFile` | string | `'qingyu/AGENTS.md'` | 专属指令文件路径，相对 `$DSH_HOME`（`~/.dsh`）；绝对路径原样使用 |
 | `presetInstructionsMaxBytes` | integer >= 1 | `65536` | 专属指令文件的字节上限，超限视为缺失并告警一次 |
 
+> **v1.0.0 修过的坑**：上表里 `foldedToolPatterns` 与 `neverFoldToolPatterns` 从 0.4.3 起
+> 就写在这里，但 `resolveConfig` **没有解析、`applyPresetOverrides` 没有写入**这两个键——
+> 照文档配置**静默无效且不报错**。现已接通，`test/instructions.test.mjs` 用三条断言
+> （含拷贝非别名）钉住。
+
 ### 成本折叠（`foldedToolPatterns`）
 
 工具定义是**每个会话的每一次请求都要付**的固定成本，而工具本身可能整月不被调用。
-本预设据此把 9 个「定义重、调用少」的工具折进 `tool_activate`：
+v1.0.0 按「编码主路径」重估后，折叠收缩到 5 项：
 
-| namespace | 折叠的工具 | 定义占用 | 会话调用占比 |
-|---|---|---|---|
-| `agents` | `list_agents` `send_message` `wait_agent` `list_subagent_models` | 592 | 0–1.2% |
-| `a2a` | `a2a_call` | 221 | 5.3% |
-| `misc` | `sidebar_open` `create_worktree` `read_image` `working_directory` | 697 | 0–3.5% |
+| namespace | 折叠的工具 | 为什么可以折 |
+|---|---|---|
+| `a2a` | `a2a_call` | 对等通道，编码任务不依赖 |
+| `misc` | `sidebar_open` / `create_worktree` / `read_image` / `working_directory` | UI / 工作区 / 视觉边角，非编码循环成员 |
 
-效果（同一 profile、同一任务，改前/改后各跑实测）：**27 → 18 个工具，`tools` 段
-5,381 → 3,923 token（-27.1%）**。
+**派工编排族（`list_agents` / `send_message` / `wait_agent` / `list_subagent_models`）
+已退出折叠**，理由见上文「派工编排族为什么不折叠」。
+`subagent` / `subagent_fork` 仍由代码层硬保护。
 
-**折叠不等于删除**：`tool_activate` 常驻，且它的 description 直接列出上表——
+**折叠不等于删除**：`tool_activate` 常驻，且它的 description 直接列出折叠清单——
 不列的话模型不会主动去猜一个已被拿走的工具，那等于删掉。
+
 
 #### 永不折叠（`neverFoldToolPatterns` / `NEVER_FOLD`）
 
@@ -227,17 +265,26 @@ zstd -dc ~/.dsh/sessions/<cwd-key>/session-*/session.v4.jsonl.zstd \
 就是一次编辑之外的事故。
 
 配套的编排工具（`list_agents` / `send_message` / `wait_agent` /
-`list_subagent_models`）留在折叠里：它们**配合**一次派工，不**发起**一次派工。
+`list_subagent_models`）在 v1.0.0 **也退出了折叠**。它们过去被折的理由是
+「只配合、不发起派工」，但那混淆了「罕见」与「可省」：实际派工时这四次调用全在路径上，
+而折叠让每次派工先付一次激活。它们没有进代码层硬保护 —— 只是罕见，不具结构特殊性，
+想要它们的部署仍可自行折叠。
 
 <details>
 <summary>判据（可复算）</summary>
 
-折叠条件同时满足三条：定义占用 `>= 90` token、**不到 10%** 的会话调用过它、
-且不是上面那六个核心工具。数据来自本机 170 个 `qingyu` 会话档案，逐工具原始数字见
-`runs/prefixslim/outputs/a3-before.json`。
+v1.0.0 的判据是**三条同时成立**：定义占用 `>= 90` token、调用它的会话 `> 10%` 以外
+（即确实罕见）、**且它不在「编辑—构建—验证」循环及其派工路径上**。
 
-判据是必要条件、不是充分条件：一个工具的**历史使用率可能不具代表性**（见上节的
-`subagent`），所以判据之外还有 `neverFoldToolPatterns` 这一层。
+第三条是 0.4.3–0.4.4 缺的那条，也是 `subagent` 被折错的根因。前两条是**流行度测试**，
+它们无法区分「冷门工具」与「在主路径上但跨会话少见」的工具。
+
+数据来源与口径：`scripts/tool-cost-audit.py`（扫 `$DSH_HOME/sessions`，按 `agentPreset`
+分桶，`tok4 = ceil(len(JSON)/4)` 对齐 `dsh-token-meter` 的 `estimateToolsTokens`；
+频次同时计 `tool/call` 与 `tool/ptc-dispatch`）。原始数字见 `runs/prefixslim/outputs/`。
+
+⚠️ 该脚本的 `--new-tool-grace-days`（默认 14 天）与曝光样本下限（20 会话）是必要的保护：
+一个刚上线的工具在旧档案里必然 0% 使用率，直接套判据等于用未经验证的数据否决新功能。
 
 想换成自己的口径：`foldedToolPatterns: []` 只关折叠，或直接写自己的 namespace 列表。
 `neverFoldToolPatterns` 只能**加**名字，不能减 —— 这是刻意的。
@@ -326,6 +373,13 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
 - **不要 artifact 渲染 / Office / 并行工作流**。`present`、`tool-office`、
   `workflow-ptc` + `tool-workflow` 同为预设专属行，本模式不用。
   （`tool-ask-user` 曾在此列，2026-12-08 移出：见下条。）
+- **不声明宿主已经挂好的护栏**（v1.0.0 核对）。`dsh-repeat-tool-reminder` 与
+  `dsh-tool-call-timeout-policy` 在 `dsh-base` 的 458–462 / 418–419 行**已挂载**，
+  且 Web bundle 的禁用清单**没有**它们。预设再声明一行会开新 scope、开新实例，
+  结果是重复注入提醒——不是「多一层保险」。
+  ⚠️ 概念陷阱，记在这里免得再踩：`Config.listConfigs` 报的 **`absent` 不是「没挂载」，
+  而是「该包不导出 Config schema」**。`include:tool-executor-native` 与
+  `include:timeout-policy` 都是 `absent`，但它们都**在运行**。
 - **唯一的条件例外**：指令加载器（`agent-instructions`）。Web bundle 把 host 那行
   **无条件 disable**，让每个会话按自己的预设选择指令加载方式；预设不声明这行 = 会话根本读不到
   `AGENTS.md`（实测：`user/message` 里除了任务正文和 cwd 提醒之外什么都没有）。所以预设自己声明
@@ -336,6 +390,12 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
   浏览器点击。`legacy` 就此永久阻塞，整个 turn 挂在那里；`timed` 到点把「没有回答」当作事实
   交还给模型，模型继续走。`timeout: 120` 取包 schema 默认值，不是拍脑袋的数字。
   （往 `mode` 里塞 `legacy` 等于把「没人看 UI」变成「会话卡死」，这是本行存在的唯一理由。）
+- **不用 `dsh-persona` 的 `complete: true`**（v1.0.0 明确）。它能把 persona 变成**唯一**的
+  系统提示段，看起来正好替掉自有的 `prompt.mjs`，但 complete 模式会抹掉**全部** section，
+  包括 `plan:policy`——而 plan 模式**只靠这段文本**约束（它没有任何工具限制兜底）。
+  省 149 行自有代码 vs 让 plan 模式「有状态、无规则」：后者是功能损坏。
+  （工作区目录行不受影响：它是 `dsh-working-directory` 提供的 **required runtime context**，
+  不是 section，`complete` 和 allowlist 都不过滤它。）
 - **不写死模型**。provider / model / effort 属部署配置，不属预设。
 - **不认领用户身份**。没有用户名、没有绝对路径、没有主机名、没有端口：工作区目录在组装时
   从会话里读，包目录按模块自身位置解析。
@@ -349,6 +409,23 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
 - 分页依赖 `ctx.tools.restrict()`（agent 作用域）。若某个部署把该作用域拿掉，
   分页会自动降级为「不拦截」并告警一次——不会让会话失去工具。
 - `presentation` 在 profile patch 里改，改完需要重载该 profile 才生效（预设是会话创建时绑定的）。
+- **LSP 的 server 清单默认只有 Go**。`dsh-lsp-stdio` 的 `command` 在 **load 时**解析，
+  一个坏条目会让**所有** provider 都不注册；而它 spawn 时**不带 shell**，
+  win32 上 npm 全局装的 `.cmd` 包装脚本裸名 spawn 会 ENOENT（实测：
+  `gopls` OK、`pyright-langserver` / `typescript-language-server` 双双 FAIL）。
+  所以 py / ts 清单属部署配置，在 profile patch 里按 `lsp-stdio` 行 id 覆盖，写法见
+  CHANGELOG v1.0.0 §11。**要做强判据探活**先跑 `node scripts/lsp-probe.mjs`。
+- **TypeScript 必须是 5.x**。7.x 已移除 `tsserver`（改原生实现），
+  `typescript-language-server` 找不到它就会拒绝启动。
+- **持久化 shell 是有状态的**：一条命令把 shell 弄死（`exit`、前台死循环、把 PTY 关了）
+  会污染同一会话的后续命令。长跑、服务、构建用后台作业，不要在持久 shell 里前台等。
+- **`test/preset-instructions.test.mjs` 有 3 项既有失败**（v1.0.0 之前就存在，未修复）：
+  根因是 `node:path` 在 win32 上用 `\` 作分隔符，而测试用的是 POSIX 风格假路径
+  （`/srv/harness`、`/srv/own.md`），于是 `join()` 把绝对路径当相对段拼到 cwd 后面，
+  `displayPath` 的 `~` / `$DSH_HOME` 前缀也拼出反斜杠。
+  这是**测试与实现的路径契约不一致**，不是实现 bug。修法应让测试按平台构造路径，
+  或显式声明该套件仅 POSIX。详见 CHANGELOG v1.0.0 §10（含实际值/期望值对照表）。
+
 
 ---
 

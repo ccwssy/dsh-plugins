@@ -1,7 +1,7 @@
 {
   "name": "dsh-agent-preset-qingyu",
-  "version": "0.4.4",
-  "description": "A token-lean dsh agent preset: one short generic persona as the whole system prompt, one tool presentation per session, and per-session tool restriction for high-fan-out families. The host half registers the bundled preset into the harness agent-preset registry at activation, so nothing is hand-copied into a profile patch and nothing is written into the harness home.",
+  "version": "1.0.0",
+  "description": "A coding-expert dsh agent preset: one short persona that pins engineering quality, a native tool surface with no per-call wrapper, a persistent shell that keeps state across commands, and per-session paging for high-fan-out tool families. The host half registers the bundled preset into the harness agent-preset registry at activation, so nothing is hand-copied into a profile patch and nothing is written into the harness home.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {

@@ -56,14 +56,21 @@ export const DEFAULT_PAGED_TOOL_PATTERNS = ['mcp__*']
 /**
  * Default cost fold: the tool families this PRESET decides to page.
  *
- * `subagent` / `subagent_fork` are NOT here, and their absence is load-bearing:
- * they are the entry points a delegation actually starts from, they were asked
- * for by name, and their measured 0% was an artifact of the preset shipping no
- * `delegation` row until 0.4.2 — no row, no tool, no calls. The orchestration
- * tools beside them (`list_agents` / `send_message` / `wait_agent` /
- * `list_subagent_models`) stay folded: they support a delegation, they do not
- * start one. Even if a later edit writes them back here, `neverFold` keeps them
- * resident — see DEFAULT_NEVER_FOLD_TOOL_PATTERNS.
+ * RE-MEASURED FOR THE CODING LOOP IN 0.5.0, which dropped the whole `agents`
+ * namespace. The membership rule used to be ">= 90 tokens of definition AND
+ * fewer than 10% of sessions call it" — a POPULARITY test that cannot tell a
+ * rare tool from a tool on the critical path of the tasks this preset is for.
+ * Delegation is the second kind: `subagent` is the entry point to a capability
+ * the user asked for by name, and `list_agents` / `send_message` / `wait_agent`
+ * are the steps of using it. Folding them saved 592 tokens of definition and
+ * added an activation to every delegation, on the one path where latency is
+ * already the complaint.
+ *
+ * The rule is now stated as what it actually is: a tool is folded only when its
+ * definition is expensive, its usage is rare, AND it is not on the path of an
+ * ordinary edit-build-verify loop. The `subagent` / `subagent_fork` hard
+ * exemption below stays — it protects the entry points even if a future
+ * re-measurement writes them back in.
  *
  * Why a second config key instead of more entries in `pagedToolPatterns`: that
  * key is a DEPLOYMENT setting. A profile is expected to overwrite it with the
@@ -82,10 +89,6 @@ export const DEFAULT_PAGED_TOOL_PATTERNS = ['mcp__*']
  * `paging` row in `agent.cordis.yml`; this constant only has to agree with it.
  */
 export const DEFAULT_FOLDED_TOOL_PATTERNS = [
-  'agents@list_agents',
-  'agents@send_message',
-  'agents@wait_agent',
-  'agents@list_subagent_models',
   'a2a@a2a_call',
   'misc@sidebar_open',
   'misc@create_worktree',
@@ -106,6 +109,11 @@ export const DEFAULT_FOLDED_TOOL_PATTERNS = [
  * name. Leaving that to "we did not write it in this time" is one edit away from
  * being undone, so the exemption lives where the partition happens: a pattern
  * that names one of these is IGNORED, not honoured.
+ *
+ * 0.5.0 also removed the orchestration family from the shipped fold for the
+ * same underlying reason, but that decision is not duplicated here: those four
+ * tools are merely rare, not structurally special, and a deployment that wants
+ * them folded may still say so. Only the ENTRY POINTS are protected in code.
  *
  * A deployment may ADD names through `neverFoldToolPatterns`, never remove these
  * — the union is taken in `apply()`. Exempting by tool NAME rather than by
@@ -617,9 +625,10 @@ export function apply(ctx, config) {
 
   ctx.tools.register({
     name: TOOL_ACTIVATE_NAME,
+    // Every string below reaches the model, so it follows the preset's language.
     description: [
-      "Load one paged tool namespace back into this session's reach — onto the wire, and the generated SDK along with it.",
-      `At most ${maxActiveNamespaces} namespaces stay active at once: activating past the cap evicts the least recently used one.`,
+      'Load one paged tool namespace back into this session\'s reach — onto the wire, and the generated SDK along with it.',
+      `At most ${String(maxActiveNamespaces)} namespaces stay active at once: activating past the cap evicts the least recently used one.`,
       'The target must be a paged, currently inactive namespace exactly as the session catalog names it.',
       ...(foldDescription === ''
         ? []

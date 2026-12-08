@@ -2,6 +2,313 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.0.0
+
+**0.x 开发期结束，转入 1.0.0 稳定线。青羽从「省 token 的通用助手」定型为「高效编码的编程专家」，
+persona 与全部面向模型的提示词中文化；被派工执行方的设定不变。**
+
+> 说明：`0.5.0` 从未提交、从未打 tag，是开发期工作区里的过渡版本号。
+> 本轮把它与中文化一起收敛为 `1.0.0`，因此历史里不存在一个假的 `0.5.0`。
+> 0.1.0–0.4.4 的历史条目一律未改动。
+
+### 1. 呈现改 `native`，依据是本机自己的对照实测
+
+| 呈现 | system 字符 | tools 字符 | 合计 | 工具数 | 首轮 token |
+|---|---|---|---|---|---|
+| `ptc` | 14,356 | 2,534 | 16,890 | 1 | 6,834 |
+| `native` | 1,204 | 16,098 | 17,302 | 17 | 6,995 |
+
+**两者只差 2.3%。** PTC 的前提是「一张 schema 代替几十张」，但在本预设的工具面规模下
+「几十张」根本不出现，省下的定义被它自己的生成式 SDK 文本抵掉了。它留下的是**必付成本**：
+每次工具调用都要在 `run_code` 里包一层程序——多一次模型往返、多一份输出 token，**全在热路径上**。
+
+PTC 仍是正确选择，但**只在工具面真的扇出时**（挂 MCP 服务器）。那种部署在 profile patch 里
+设 `presentation: ptc` 即可，本包无需改一行。
+
+> **这组数字的适用范围**：`system` 列量自 **1,348 字符的英文 persona**，本版恢复英文后
+> persona 仍是 1,348 字符（已复核），所以 `system` 列与 `native` 的结论依然成立。
+> `tools` 列量自 native 下的 17 个工具定义，本版新增了 `lsp` / `tool_workflow`
+> 等行，**工具数与 `tools` 字符会更高**，那部分要重测后才可引用（见 §14）。
+
+### 2. 执行器改成「成对」控制（修一个会让会话失去传输的缺陷）
+
+旧实现只认识 `tool-executor-ptc` 一行：`presentation: 'native'` 的语义是**把 PTC 行禁用**。
+但禁用不等于挂上 native —— composition 里压根没有 `tool-executor-native` 这一行。
+在 host 层不携带执行器的部署（**Web bundle 就是**）上，`presentation: native` 会让会话
+**一个传输都没有**。
+
+现在 composition 同时声明两行（native 启用、ptc 禁用），`applyPresetOverrides` 的语义改为
+「禁用所有不是选中项的执行器」。`test/instructions.test.mjs` 用三条断言钉住：
+选中项唯一且正确、默认是 native、切回 ptc 只是改配置。
+
+### 3. persona 重写为编码质量纪律
+
+从「helpful software engineer assistant + 6 条通用工作纪律」换成**只写模型默认不会做对的事**：
+
+| 纪律 | 防的是什么失败 |
+|---|---|
+| Read before you write | 没读就改，改出与周边风格/错误处理不一致的代码 |
+| Verify before you claim | 「我改好了」但没跑过 —— 自述不是证据 |
+| Smallest correct change | 投机抽象、为不存在的情况加防御层、注释复述代码 |
+| Errors are data | 裸 `catch`、空 `else`、把错误吞掉 |
+| Ground every claim in tool output | 猜 API 名字、猜行为，而不去查 |
+| Converge | 反复重新检查已经理解的东西 |
+| Keep large output out | 把大段输出灌进对话；长构建要转后台 |
+
+**persona 保持英文，1,348 字符**，与改造前逐字符等长。中文化试过又撤回，
+理由与实测数据见 §15——那是一次数错了的优化，不是审美选择。
+
+### 4. 普通 shell → 持久化 shell 组
+
+编码循环是替「每条命令一个全新进程」付账的那个：每次重新进工作目录、重新导环境变量、
+丢掉上一条命令设置的 shell 函数或激活的工具链。改成 `minimal` 预设同款的组：
+
+```
+persistent-shell (cordis:group, isolate.terminals)
+  ├─ pty                 @deepseek-ai/dsh-terminal
+  ├─ terminal-bash       + persistent-bash     (!!js 非 win32)
+  └─ terminal-pwsh       + persistent-pwsh     (!!js win32, shellDialect: pwsh)
+```
+
+`isolate.terminals` 是**强制**的，不是风格：`dsh-terminal` 就是 `terminals` 服务，
+realm 外的 provider 会发布到 root store，preset registry 直接拒绝挂载。
+`timeoutMs: 300000` 取自 `minimal`——持久 shell 正是「该等长构建」的地方。
+
+两平台 `!!js` 分支已实测求值：win32 下 `pty`/`terminal-pwsh`/`persistent-pwsh` 生效，
+linux 下 `terminal-bash`/`persistent-bash` 生效，各 3 行，无死挂载。
+
+### 5. 为什么**不用** `complete: true`
+
+`dsh-persona` 的 `complete: true` 能把 persona 变成**唯一**的 system prompt 段，
+原本打算用它替掉 149 行的 `prompt.mjs`。**查文档后放弃**：complete 模式会抹掉**全部** section，
+包括 `plan:policy`——而 plan 模式**只靠这段文本**约束（它没有任何工具限制兜底）。
+
+代价对比：省 149 行自有代码 vs 让 plan 模式变成「有状态、无规则」。
+后者是功能损坏，前者只是代码整洁。**保留 `prompt.mjs`。**
+
+（工作区目录行不受任何一方影响：它是 `dsh-working-directory` 提供的 **required runtime context**，
+不是 section，`complete` 和 allowlist 都不过滤它。）
+
+### 6. 折叠按编码主路径重估：`agents` 全族放开
+
+旧判据是「定义 ≥ 90 token **且** 调用它的会话 < 10%」——**这是个流行度测试**。
+它分不清「一个冷门工具」和「一个在本预设所服务的任务里处于主路径上的工具」。
+
+折叠 `agents` 族（`list_agents` / `send_message` / `wait_agent` /
+`list_subagent_models`）省下 592 token 定义，代价是**每次派工多一次激活**；
+而折叠是每会话从日志重建的状态，激活一次就付一次，恰好付在延迟本就是抱怨点的路径上。
+
+**一个跨会话罕见、但在会话内是核心的工具，不是折叠候选，是常驻。**
+
+剩下 5 项确属编码外围：`a2a_call`（对等通道）+ `sidebar_open` / `create_worktree` /
+`read_image` / `working_directory`。
+
+`DEFAULT_NEVER_FOLD_TOOL_PATTERNS`（`subagent` / `subagent_fork`）保持不变：
+那是**入口**的代码层硬保护。编排工具只是罕见、不具结构特殊性，部署仍可自行折叠；入口不行。
+
+### 7. 修掉三处既有缺陷
+
+1. **`foldedToolPatterns` / `neverFoldToolPatterns` 是「配了不生效」的静默坑。**
+   README 从 0.4.3 起把它们列为 profile 可配项，但 `resolveConfig` **一个都没解析**，
+   `applyPresetOverrides` 也**一个都没写**。照文档写 `foldedToolPatterns: []` 想关折叠，
+   实测**完全无效且无任何报错**。现已接通，并用三条断言钉住（含拷贝非别名）。
+2. **README 的 `docs/design.md` 是断链** —— 包内没有 `docs/` 目录，引用全部指向不存在的文件。
+   已改为指向本 CHANGELOG 与 `agent.cordis.yml` 的实测注释。
+3. **`locale` 元数据与本预设现状不符**（旧的「极简通用人格」表述已不成立），中英双份已更新。
+
+### 8. 取消的计划项：两个护栏**不声明**
+
+原计划要自己挂 `dsh-repeat-tool-reminder` 与 `dsh-tool-call-timeout-policy`。
+**核对 `dsh-base` 后取消**：两行分别在 base 的 458–462 / 418–419 行**已挂载**，
+且 web-app 的禁用清单（514–611）**没有**它们。
+
+一个关键的概念纠错，写在这里免得下次再踩：`Config.listConfigs` 报的
+**`absent` 不是「没挂载」，而是「该包不导出 Config schema」**。
+`include:tool-executor-native` 与 `include:timeout-policy` 都是 `absent`，但它们都**在运行**。
+照旧理解会重复挂载 → 开新 scope、开新实例 → 重复注入提醒。
+
+### 9. 实测
+
+| 项 | 结果 |
+|---|---|
+| `node --check` 五个模块 | 全 OK |
+| 全量 `node --test test/` | **66 项：66 pass / 0 fail** |
+| `node --test test/yaml.test.mjs`（新增） | **15 pass / 0 fail** |
+| `node --test test/paging-fold.test.mjs` | 18 pass / 0 fail |
+| `node --test test/instructions.test.mjs` | 24 pass / 0 fail |
+| `readPresetDefinition` 真实解析 yml | 25 个顶层 row 全部解析，3 个模块行正确绝对化 |
+| 执行器配对（native / ptc 双向） | 各恰好 1 个 LIVE，且是选中项 |
+| `!!js` 平台求值 | win32 与 linux 各 3 行生效，无死挂载 |
+| **LSP 强判据（三语言）** | **3/3 PASS**（见 §12） |
+| `dsh --dump-config --profile headless` | **exit=0，stderr 0 行** |
+| `dsh --dump-config --profile web` | exit=0，stderr 1 行——`dsh-think-zh` 未安装，**与本包无关的既有告警** |
+| `dsh --dump-config --profile desktop` | CLI 拒绝（"managed exclusively by the Electron application"），改用包加载冒烟 |
+
+### 10. 修掉 3 项 Windows 路径失败（判据已落地）
+
+这 3 项在 v0.5.0 阶段是红的。按主控口径「测试和实现都要改，不要只改测试」，
+先回答他提的自查问题：
+
+> 调用点的拼接，是 `join(workspace, file)`，还是先过 `isAbsolute(file)`？
+
+**答：`instructionPath` 第 109 行本来就有 `isAbsolute` 判定**（`isAbsolute(settings.file) ? settings.file : join(...)`），
+所以主控担心的「分支一」**不成立**——不存在「join 假装尊重绝对路径」的隐患。
+
+那 3 项红是**另一个根因**，实测复现如下：
+
+| 测试名 | 断言位置 | 实际值 | 期望值 |
+|---|---|---|---|
+| an absolute file path is used as given… | `:55` | `\\192.168.2.4\Projects\srv\harness\qingyu\AGENTS.md` | `/srv/harness/qingyu/AGENTS.md` |
+| display path prefers ~/ over an absolute home path | `:116` | `~\\x.md` | `~/x.md` |
+| display path renders an explicit DSH_HOME as $DSH_HOME | `:126` | `$DSH_HOME\\qingyu\\AGENTS.md` | `$DSH_HOME/qingyu/AGENTS.md` |
+
+**根因**：测试用 POSIX 风格假路径（`/srv/harness`）。`path.isAbsolute('/srv/harness')` 在 win32
+上返回 **true**，但 `path.resolve('/srv/harness')` 在 win32 上把它当**相对路径**，拼成
+`<cwd>\srv\harness`。两个函数对同一条 POSIX 串的判断不一致，测试因此撞上
+`dshHome()` 里的 `resolve(fromEnv)`。
+
+**两侧都改了**（同一 commit）：
+
+- **测试侧**：路径全部改为用 `resolve`/`join`/`homedir()` **构造**，不再手写字面量。
+  另修掉一个我自己的用例设计错误——原先拿 `tmpdir()` 当「home 之外」的样本，
+  而 Windows 的 `tmpdir()` 就在 `%USERPROFILE%` 下，会被正确地折叠成 `~/`，
+  等于在测错误的那个分支。现改为 `resolve(homedir(), '..', ...)`。
+- **实现侧**：`displayPath` 新增 `posixTail()`，把符号根之后的尾部统一成 `/`。
+  理由：那串是**给模型看的标签**（loader 自己也打印 `/` 风格的 `~/.dsh/AGENTS.md`），
+  不是文件系统路径；两个平台各教模型一种写法没有意义。
+
+结果：**51 → 66 项，全绿**。
+
+### 11. 二期：LSP + 并行工作流（A5 / A8）
+
+**A5 —— 精确代码导航。** 三行三个角色，缺一不可：
+
+| 行 | 包 | 角色 |
+|---|---|---|
+| `lsp` | `@deepseek-ai/dsh-lsp` | 能力接缝（`ctx.lsp`），不产生工具 |
+| `lsp-stdio` | `@deepseek-ai/dsh-lsp-stdio` | provider，按扩展名映射到语言服务器进程 |
+| `tool-lsp` | `@deepseek-ai/dsh-tool-lsp` | 模型侧 `lsp` 工具（def/refs/impl/hover） |
+
+为什么值得挂：编码任务里「这个符号在哪定义、改它会影响谁」用 grep 猜不准——
+同名、同前缀、字符串里的名字都会命中。LSP 给的是语言服务器认可的真位置。
+
+**先装包，再挂行。** 本机 dsh 安装里**没有**这三个包（221 个注册条目全查过，全盘也搜不到），
+npm 上 `latest` 标签还指向旧的 `0.0.1-rc.5`，而本机 dsh 是 `0.2.2-rc.5`。必须显式装精确版本：
+
+```
+dsh plugin --profile desktop add @deepseek-ai/dsh-lsp@0.2.2-rc.5
+dsh plugin --profile desktop add @deepseek-ai/dsh-lsp-stdio@0.2.2-rc.5
+dsh plugin --profile desktop add @deepseek-ai/dsh-tool-lsp@0.2.2-rc.5
+```
+
+三个包都报 "declares no dsh.bundle — installed as a plain dependency"，
+所以它们**不会自动成为 profile 层**，必须由预设声明行。
+
+**server 清单的归属。** 预设只给 `go`（`gopls`，单个 `.exe`，裸名可 spawn），
+py / ts 的完整清单留给部署侧在 profile patch 里整体覆盖。这不是偷懒，是实测结论：
+
+| server | 裸名 spawn（provider 不带 shell） |
+|---|---|
+| `gopls` | **OK**（`.exe`） |
+| `pyright-langserver` | **FAIL ENOENT**（win32 是 `.cmd` 包装脚本） |
+| `typescript-language-server` | **FAIL ENOENT**（同上） |
+
+`dsh-lsp-stdio` 的 README 明写 "launched without a shell"，且 `command` 在
+**load 时**解析 —— 一个坏条目会让**所有** provider 都不注册。所以把坏条目写进预设
+等于让整个 LSP 能力失效。win32 的正确绕法是 `command: node` +
+`args: ['<npm-global>/node_modules/pyright/index.js', '--stdio']`，
+绝对路径出现在 **profile** 里是合理的（profile 本就是部署特有文件）。
+
+**A8 —— 并行编排。** `workflow` 组（`isolate.workflowEngine`）+
+`workflow-ptc`（`maxConcurrentAgents: 3` / `maxTotalAgents: 64`）+ `tool-workflow`。
+3/64 取自本机 desktop profile 既有值（12 核 32GB）。与 `delegation` 组是两件事：
+后者单层派工，前者脚本化多代理编排。这两个包本机同样缺失，已按精确版本装入。
+
+### 12. LSP 强判据与三个踩坑（部署期探活）
+
+按主控口径，验收用**强判据**：真跑一次 `goToDefinition`，断言返回行号 == fixture 里
+写死的值。弱判据（`--version` 有输出）拦不住「进程能起但索引不工作」，那种 server
+比不挂更差——模型每次调用吃一次失败往返。
+
+`scripts/lsp-probe.mjs` + `test/fixtures/{py,ts,go}/` 实现，结果：
+
+| 语言 | server | 结果 |
+|---|---|---|
+| Python | `pyright-langserver --stdio` 1.1.414 | **PASS** → 第 15 行 |
+| TypeScript | `typescript-language-server --stdio` 6.1.0 | **PASS** → 第 9 行 |
+| Go | `gopls` v0.24.0 | **PASS** → 第 14 行 |
+
+三个真踩到的坑，全部写进 README「已知限制」：
+
+1. **UNC 路径**。仓库在网络共享上，而 `cmd.exe` 拒绝 UNC 工作目录，静默回退到
+   `C:\Windows`。server 于是报 `no package metadata`（gopls）/ `could not find a
+   valid TypeScript installation`（tsserver），而探活本身没毛病。修法：把 fixture
+   复制到本地临时目录再探（`stageFixture`），探活在网络仓与本地仓行为一致。
+2. **URI 构造**。手拼 `file:///` + 反斜杠替换，在 UNC 上产出 `file:////server/...`，
+   server 直接拒绝："path cannot begin with two slash characters"。改用 `pathToFileURL`。
+3. **TypeScript 7.x 删了 `tsserver`**。它已改成原生实现，`lib/` 里只剩
+   `tsc.js`；`typescript-language-server` 需要 5.x 的 `tsserver.js`，
+   装 7 会报 "Could not find a valid TypeScript installation"。已降至 5.9.3。
+
+### 13. 修掉 `yaml.mjs` 的引号键缺陷
+
+自己写的最小 YAML 读取器在 `splitKey` 里**扫描时处理了引号、返回时却没去掉**：
+`'.go': go` 解析出的键是 `'.go'`（5 个字符，带引号）而不是 `.go`（3 个）。
+
+**这为什么是致命而不是瑕疵**：`dsh-lsp-stdio` 按扩展名**精确匹配**键。
+键里多两个引号 → 所有扩展名查找落空 → 每一次 LSP 查询都回 "no provider for this file"，
+而**没有任何报错**。功能凭空消失，正好是主控最在意的那类静默失效。
+
+修法：`splitKey` 末尾过 `unquoteKey()`，只剥**成对**的外层引号（`it's` 保持原样）。
+新增 `test/yaml.test.mjs`（15 项）钉住：单引号键、双引号键、含冒号的引号键、
+裸撇号键必须**抛错而不是瞎猜**、`!!js` 节点、块标量缩进、group 嵌套、flow 序列。
+
+### 14. 未做的事
+
+- **未部署到运行态**。包已装进 `profiles/desktop/node_modules`，但
+  `dsh-agent-preset-qingyu` 本身是 `github:` 装下来的**拷贝**，预设改动要同步副本
+  并重启 dsh-web 才生效。
+- **预设的 LSP 行未在真实会话验证**。包与 server 都已就位、强判据 3/3 通过，
+  但「预设挂上后模型真能调 `lsp`」需要新会话实测。
+- **`tools` 段的真实成本未重测**。本版新增了 `lsp` / `tool_workflow` 等行，
+  §1 表里 17 个工具 / 16,098 字符的 `tools` 列已不适用，需新会话重取。
+
+### 15. 中文化试过，已撤回（附实测数据）
+
+1.0.0 开发中途按需求把**全部面向模型的提示词**中文化过一轮：persona、plan 策略段、
+工作区目录行、指令引导语与 header、`tool_activate` 的四个文案位。**现已全部恢复英文。**
+
+**撤回的实测依据**：
+
+| 项 | 英文 | 中文 | 差异 |
+|---|---|---|---|
+| persona 字符数 | 1,348 | 458 | 中文短 66% |
+| persona token（`/4` 口径） | 337 | 115 | 中文「便宜 66%」 |
+| persona token（按中文约 1 字 1 token 校正） | 337 | **≈367** | **中文反而贵约 9%** |
+
+关键在第三行：`/4` 那条经验法则来自英文（英文约 4 字符/token），**中文一字≈一 token**，
+用 `/4` 量中文会系统性低估约 **4 倍**。换算下来，中文化不但没省，反而略贵——
+因为中文把「字符数」压下去了，但 token 数与英文持平略高。
+
+`plan-mode.section` 同理：英文 2,358 字符，中文版 894 字符，`/4` 口径看着省了 60%，
+按真实密度算则是持平的。
+
+**连带发现（重要）**：`scripts/tool-cost-audit.py` 的 token 估算本身就是
+`ceil(len(blob)/4)`（第 191、337 行），**它量中文同样低估 4 倍**。
+所以「用这个脚本重测中文成本」这条路本身不成立——脚本要先改口径。
+
+**以后若要重新评估语言选择**，正确做法不是用任何本地估算，而是取会话档案里
+平台回传的 `usage.prompt_tokens`（tokenizer 自己算的，无口径问题）。
+
+### 16. 仍未做的两件事
+
+- `scripts/tool-cost-audit.py` 的 `/4` 口径**未修**：它对中文失真约 4 倍。
+  本轮因为提示词恢复英文而不再是阻塞项，但脚本本身仍是个坑，
+  谁拿它量中文内容都会得到错的数。
+- **§1 的 `tools` 列未重测**：本版新增了 `lsp` / `tool_workflow` 等行，
+  工具数与定义字符都已上升，那一列在重测前不可引用。
+
+
 ## v0.4.4
 
 **`subagent` / `subagent_fork` 移出成本折叠并加上代码层硬保护（NEVER_FOLD）。

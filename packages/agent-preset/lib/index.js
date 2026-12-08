@@ -44,8 +44,33 @@ export const PRESET_ID = 'qingyu'
 /** The wire presentations this package can ship. */
 export const PRESENTATION_OPTIONS = ['ptc', 'native']
 
-/** Rows the `presentation` setting controls, by their preset row id. */
-const PRESENTATION_ROW_ID = 'tool-executor-ptc'
+/**
+ * Default wire presentation.
+ *
+ * `native` since 0.5.0, and the choice is a measurement, not a taste: on this
+ * deployment's own web profile the two presentations measured 16,890 (`ptc`)
+ * against 17,302 (`native`) static characters for the same task — a 2.3%
+ * difference once PTC's generated SDK text is counted. PTC's premise (one
+ * schema instead of dozens) stops paying for itself at this roster size; what
+ * remains is a real cost — every tool call needs a `run_code` program around it,
+ * which is an extra model round-trip and extra output tokens on the hot path.
+ *
+ * `ptc` still wins when the roster fans out (MCP servers: dozens of definitions
+ * the platform would otherwise put on the wire), so it stays selectable.
+ */
+export const DEFAULT_PRESENTATION = 'native'
+
+/**
+ * Rows the `presentation` setting controls, by their preset row id.
+ *
+ * BOTH executors are named, and exactly one is live at a time. The composition
+ * declares `native` and disables `ptc`; this table flips them for `ptc`. Naming
+ * only one row was the earlier shape and it had a hole: disabling the PTC row
+ * did NOT mount the native one, so `presentation: native` on a deployment whose
+ * host layer carries no executor would have shipped a session with no transport
+ * at all. A presentation therefore owns a pair, not a row.
+ */
+const PRESENTATION_ROWS = { native: 'tool-executor-native', ptc: 'tool-executor-ptc' }
 
 /** Rows the `pagedToolPatterns` / `maxActiveNamespaces` settings control. */
 const PAGING_ROW_ID = 'paging'
@@ -212,7 +237,7 @@ function readField(field, fallback) {
  * @returns every field resolved against the documented defaults.
  */
 export function resolveConfig(config) {
-  const presentation = readField(config?.presentation, 'ptc')
+  const presentation = readField(config?.presentation, DEFAULT_PRESENTATION)
   if (!PRESENTATION_OPTIONS.includes(presentation)) {
     throw new TypeError(`${name}: presentation must be one of ${JSON.stringify(PRESENTATION_OPTIONS)}`)
   }
@@ -221,6 +246,8 @@ export function resolveConfig(config) {
     presentation,
     personaPrefix: stringOption(readField(config?.personaPrefix, undefined), 'personaPrefix', undefined),
     pagedToolPatterns: stringListOption(readField(config?.pagedToolPatterns, undefined), 'pagedToolPatterns', undefined),
+    foldedToolPatterns: stringListOption(readField(config?.foldedToolPatterns, undefined), 'foldedToolPatterns', undefined),
+    neverFoldToolPatterns: stringListOption(readField(config?.neverFoldToolPatterns, undefined), 'neverFoldToolPatterns', undefined),
     maxActiveNamespaces: positiveIntegerOption(readField(config?.maxActiveNamespaces, undefined), 'maxActiveNamespaces', undefined),
     instructions: booleanOption(readField(config?.instructions, undefined), 'instructions', true),
     instructionsMaxBytes: positiveIntegerOption(readField(config?.instructionsMaxBytes, undefined), 'instructionsMaxBytes', DEFAULT_INSTRUCTIONS_MAX_BYTES),
@@ -285,8 +312,13 @@ export function hostComposesInstructions(ctx) {
  */
 export function applyPresetOverrides(rows, values, options = {}) {
   return rows.map(row => {
-    if (row.id === PRESENTATION_ROW_ID && values.presentation === 'native') {
-      return { ...row, disabled: true }
+    // Exactly one executor is live. The composition declares the pair with
+    // `native` enabled; this turns the other one on for a `ptc` deployment.
+    // Written as "disable every executor that is not the selection" rather than
+    // "disable the PTC row for native", because the earlier one-sided form left
+    // `native` unmounted and a session with no transport.
+    if (row.id === PRESENTATION_ROWS.native || row.id === PRESENTATION_ROWS.ptc) {
+      return row.id === PRESENTATION_ROWS[values.presentation] ? { ...row, disabled: false } : { ...row, disabled: true }
     }
     if (row.id === 'persona' && values.personaPrefix !== undefined) {
       return { ...row, config: { ...row.config, prefix: values.personaPrefix } }
@@ -325,6 +357,14 @@ export function applyPresetOverrides(rows, values, options = {}) {
       // silently change the rows already registered with the preset registry.
       if (values.pagedToolPatterns !== undefined) config.pagedToolPatterns = [...values.pagedToolPatterns]
       if (values.maxActiveNamespaces !== undefined) config.maxActiveNamespaces = values.maxActiveNamespaces
+      // The two fold keys were documented in the README from 0.4.3 and never
+      // read here, so a deployment that set them measured as configured while
+      // the composition's own values stayed in force — the exact class of
+      // silent no-op this package's tests exist to catch.
+      if (values.foldedToolPatterns !== undefined) config.foldedToolPatterns = [...values.foldedToolPatterns]
+      // The never-fold list can only WIDEN: `paging.mjs` unions it with
+      // DEFAULT_NEVER_FOLD_TOOL_PATTERNS, so an empty array disables nothing.
+      if (values.neverFoldToolPatterns !== undefined) config.neverFoldToolPatterns = [...values.neverFoldToolPatterns]
       if (values.pagedToolPatterns !== undefined && values.pagedToolPatterns.length === 0) {
         // An empty pattern list means paging is off: mounting the row would
         // register an activation tool for a page nothing withholds.

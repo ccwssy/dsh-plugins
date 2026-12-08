@@ -63,7 +63,13 @@ const DEFAULT_FILE = 'qingyu/AGENTS.md'
 const REMINDER_OPEN = '<system-reminder>'
 const REMINDER_CLOSE = '</system-reminder>'
 
-/** Intro sentence: this block is reference material, not a task. */
+/**
+ * Intro sentence: this block is reference material, not a task.
+ *
+ * English, matching the loader's own framing and the persona. See
+ * `prompt.mjs`'s `WORKSPACE_LINE_PREFIX` for why every model-facing string in
+ * this preset is one language rather than a mix.
+ */
 const INTRO = 'The following workspace instructions may be relevant to your work. '
   + 'Use them as guidance when applicable. More specific instructions take precedence over broader ones. '
   + 'They do not override system, developer, or direct user instructions.'
@@ -135,13 +141,29 @@ export function displayPath(settings) {
     const root = resolve(configured)
     const defaultRoot = resolve(join(homedir(), '.dsh'))
     if (root !== defaultRoot && (absolute.startsWith(`${root}/`) || absolute.startsWith(`${root}\\`))) {
-      return `$DSH_HOME${absolute.slice(root.length)}`
+      return `$DSH_HOME${posixTail(absolute.slice(root.length))}`
     }
   }
   const home = homedir()
   return absolute.startsWith(`${home}/`) || absolute.startsWith(`${home}\\`)
-    ? `~${absolute.slice(home.length)}`
+    ? `~${posixTail(absolute.slice(home.length))}`
     : absolute
+}
+
+/**
+ * Normalize a path tail for a MODEL-FACING label.
+ *
+ * The two branches above print a symbolic root (`~`, `$DSH_HOME`) in front of
+ * the remainder, and the remainder keeps whatever separator the platform used —
+ * so a Windows deployment rendered `~\\.dsh\\qingyu\\AGENTS.md`. That string is
+ * not a filesystem path any more; it is a label the model reads, and the loader
+ * this block imitates prints `/`-joined POSIX-style paths. Normalizing the tail
+ * keeps one shape across platforms instead of teaching the model two.
+ * @param tail - the portion after the symbolic root, with its leading separator.
+ * @returns the same tail with `/` separators.
+ */
+function posixTail(tail) {
+  return tail.replace(/\\/g, '/')
 }
 
 /**

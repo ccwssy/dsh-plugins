@@ -19,7 +19,9 @@
  *   point: this preset's identity and working discipline;
  * - plan mode's `plan:policy` while `keepPlanPolicy` is on, because that
  *   section is the ONLY thing enforcing plan mode — no tool restriction backs
- *   it, and the exit tool stays registered in every mode;
+ *   it, and the exit tool stays registered in every mode. This is also why the
+ *   persona row does NOT use `complete: true`: complete mode restores the
+ *   prefix as the sole section and would delete plan mode's only rule;
  * - the transport's own `tools:ptc-only` and `tools:sdk` sections, but only
  *   when the assembled wire actually carries `run_code`. They are the generated
  *   tool signatures the model needs to call anything under the `ptc`
@@ -57,10 +59,25 @@ export const PLAN_POLICY_SECTION_NAME = 'plan:policy'
  * Programmatic tool calling sections owned by the PTC executor. Keeping them
  * exactly when the wire carries the transport is what gives a model-written
  * `run_code` program its complete generated SDK types and argument docs.
+ *
+ * With `presentation: native` (the default since 0.5.0) the wire carries no
+ * `run_code`, so this branch selects nothing — which is the intended reading,
+ * not dead code to delete: switching a deployment back to `ptc` must not also
+ * require editing the prompt filter, and a section list that silently gained
+ * SDK text on a native wire would describe a transport the request does not
+ * carry.
  */
 export const PTC_SECTION_NAMES = ['tools:ptc-only', 'tools:sdk']
 
-/** Prepended to the rendered workspace directory line. */
+/**
+ * Prepended to the rendered workspace directory line.
+ *
+ * English, like every other string that reaches the model. A mixed-language
+ * prompt costs MORE than a single-language one: each Chinese character is
+ * roughly one token against roughly four characters per token for English, so a
+ * Chinese sentence appended to an English persona buys nothing and pays the
+ * density difference. The directory itself is a filesystem path, not prose.
+ */
 const WORKSPACE_LINE_PREFIX = '\n\nYour working directory is '
 
 function booleanOption(value, field, fallback) {

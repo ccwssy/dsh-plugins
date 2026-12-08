@@ -11,8 +11,8 @@
  */
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync, unlinkSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 
 import {
@@ -38,18 +38,31 @@ test('defaults: enabled, preset-owned path under the harness home, harness budge
   assert.equal(settings.enabled, true)
   assert.equal(settings.file, 'qingyu/AGENTS.md')
   assert.equal(settings.maxBytes, 65536)
+  // The default header matches the loader's own English framing; every
+  // model-facing string in this preset is English (see prompt.mjs).
   assert.equal(settings.header, 'Instructions from')
 })
 
 test('an absolute file path is used as given, a relative one hangs off DSH_HOME', () => {
-  const absolute = resolveConfig({ file: '/srv/own.md' })
-  assert.equal(instructionPath(absolute), '/srv/own.md')
+  // PATHS ARE BUILT, NOT SPELLED. Every case below used a POSIX-shaped literal
+  // ('/srv/own.md', '/srv/harness'), which is absolute to `path.posix` but NOT
+  // to `path.win32` — and `path.isAbsolute('/srv/own.md')` is true on both while
+  // `path.resolve('/srv/harness')` on win32 yields `<cwd>\srv\harness`. That
+  // mismatch, not a defect in `instructionPath`, is what the three Windows
+  // failures were. Building the expectation with the same `path` functions the
+  // implementation uses keeps the contract under test and removes the platform
+  // dependency.
+  const absoluteFile = resolve(tmpdir(), 'own.md')
+  const absolute = resolveConfig({ file: absoluteFile })
+  assert.equal(instructionPath(absolute), absoluteFile)
 
   const previous = process.env.DSH_HOME
   try {
-    process.env.DSH_HOME = '/srv/harness'
+    const root = resolve(tmpdir(), 'harness-root')
+    process.env.DSH_HOME = root
     // Resolved per read, so a changed environment immediately moves the root.
-    assert.equal(instructionPath(resolveConfig({ file: 'qingyu/AGENTS.md' })), '/srv/harness/qingyu/AGENTS.md')
+    // `join` matches what `instructionPath` itself uses, separator included.
+    assert.equal(instructionPath(resolveConfig({ file: 'qingyu/AGENTS.md' })), join(root, 'qingyu', 'AGENTS.md'))
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous
@@ -94,22 +107,31 @@ test('a file over the byte budget is treated as absent', () => {
 })
 
 test('the rendered block uses the loader framing and names the file', () => {
-  const settings = resolveConfig({ file: '/srv/own.md' })
+  // Outside the home directory, so the label stays the literal path and this
+  // test is about FRAMING rather than about `displayPath`'s shortening rules
+  // (those have their own tests).
+  const ownFile = resolve(homedir(), '..', 'block-fixture', 'own.md')
+  const settings = resolveConfig({ file: ownFile })
   const block = renderBlock(settings, 'body\n')
   assert.ok(block.startsWith('<system-reminder>\n'))
   assert.ok(block.endsWith('\n</system-reminder>'))
-  assert.ok(block.includes('Instructions from: /srv/own.md'))
+  assert.ok(block.includes(`Instructions from: ${ownFile}`), block)
   assert.ok(block.includes('body'))
   // Trailing whitespace of the source is not carried into the block.
   assert.ok(!block.includes('body\n\n</system-reminder>'))
 })
 
 test('display path prefers ~/ over an absolute home path', () => {
-  // Outside the home directory: kept absolute.
-  assert.equal(displayPath(resolveConfig({ file: '/srv/own.md' })), '/srv/own.md')
+  // A path genuinely OUTSIDE the home directory: kept absolute, as built.
+  // `tmpdir()` is NOT usable here — on Windows it lives under %USERPROFILE%, so
+  // it would legitimately collapse to `~/...` and the assertion would be testing
+  // the wrong branch.
+  const outside = resolve(homedir(), '..', 'outside-home', 'own.md')
+  assert.equal(displayPath(resolveConfig({ file: outside })), outside)
 
-  // Inside it: collapsed to `~/…`, the form the loader itself prints.
-  const { homedir } = process.getBuiltinModule('node:os')
+  // Inside it: collapsed to `~/.dsh/...`, the form the loader itself prints.
+  // The TAIL is normalized to `/` because this string is a model-facing label,
+  // not a filesystem path — see `posixTail` in instructions.mjs.
   const inside = join(homedir(), '.dsh', 'qingyu', 'AGENTS.md')
   assert.equal(displayPath(resolveConfig({ file: inside })), '~/.dsh/qingyu/AGENTS.md')
 })
@@ -119,9 +141,17 @@ test('display path renders an explicit DSH_HOME as $DSH_HOME', () => {
   // it keeps the block readable on deployments whose home is not under the OS home.
   const previous = process.env.DSH_HOME
   try {
-    process.env.DSH_HOME = '/srv/harness'
-    assert.equal(displayPath(resolveConfig({ file: '/srv/harness/qingyu/AGENTS.md' })), '$DSH_HOME/qingyu/AGENTS.md')
-    assert.equal(displayPath(resolveConfig({ file: '/other/own.md' })), '/other/own.md')
+    // Outside the home directory, so the `$DSH_HOME` branch is what answers
+    // rather than the `~` branch that would shadow it.
+    const root = resolve(homedir(), '..', 'harness-root')
+    process.env.DSH_HOME = root
+    // Built with `join`, so the expectation carries whatever separator this
+    // platform uses on the way IN and the normalized one on the way OUT.
+    const file = join(root, 'qingyu', 'AGENTS.md')
+    assert.equal(displayPath(resolveConfig({ file })), '$DSH_HOME/qingyu/AGENTS.md')
+
+    const other = resolve(homedir(), '..', 'elsewhere', 'own.md')
+    assert.equal(displayPath(resolveConfig({ file: other })), other)
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous

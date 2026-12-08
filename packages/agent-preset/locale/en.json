@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Qingyu Mode",
-    "description": "A token-lean agent preset: one short generic persona as the whole system prompt, one tool presentation per session, and per-session paging for high-fan-out tool families. Built for long tasks and dispatch-style execution."
+    "description": "A coding-expert agent preset: one short persona that pins engineering quality (read before writing, verify before claiming, smallest correct change), a native tool surface with no per-call wrapper, a persistent shell that keeps state across commands, and per-session paging for high-fan-out tool families."
   }
 }

@@ -14,6 +14,7 @@ import { test } from 'node:test'
 
 import {
   DEFAULT_INSTRUCTION_FILE_CANDIDATES,
+  DEFAULT_PRESENTATION,
   DEFAULT_PRESET_INSTRUCTION_FILE,
   DEFAULT_INSTRUCTIONS_MAX_BYTES,
   applyPresetOverrides,
@@ -45,10 +46,14 @@ test('ships config whose defaults are the harness defaults', () => {
   assert.equal(values.instructions, true)
   assert.equal(values.instructionsMaxBytes, DEFAULT_INSTRUCTIONS_MAX_BYTES)
   assert.deepEqual(values.instructionFileCandidates, DEFAULT_INSTRUCTION_FILE_CANDIDATES)
-  // Presentation defaults to `ptc` (the shipped wire); paging stays unset so the
-  // composition keeps its own value rather than being pinned by the package.
-  assert.equal(values.presentation, 'ptc')
+  // Presentation defaults to `native` (0.5.0, the coding-loop trade); paging and
+  // the fold stay unset so the composition keeps its own values rather than
+  // being pinned by the package.
+  assert.equal(values.presentation, DEFAULT_PRESENTATION)
+  assert.equal(values.presentation, 'native')
   assert.equal(values.pagedToolPatterns, undefined)
+  assert.equal(values.foldedToolPatterns, undefined)
+  assert.equal(values.neverFoldToolPatterns, undefined)
 })
 
 test('hostComposesInstructions reads an enabled Host row', () => {
@@ -190,4 +195,73 @@ test('pagedToolPatterns reach the row as a copy, not an alias', () => {
   assert.deepEqual(row.config.pagedToolPatterns, ['mcp__*'])
   values.pagedToolPatterns.push('browser_*')
   assert.deepEqual(row.config.pagedToolPatterns, ['mcp__*'])
+})
+
+// ── the executor pair (0.5.0) ───────────────────────────────────────────────
+//
+// The bug these exist to prevent: the composition named ONLY the PTC executor,
+// so `presentation: native` disabled the transport and mounted nothing. On a
+// profile whose host layer carries no executor — the Web bundle's does not — the
+// session would have come up with no wire at all. A presentation owns a PAIR.
+
+/** Rows carrying both executors, as the composition declares them. */
+const rowsWithExecutors = () => [
+  { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: 'x' } },
+  { id: 'tool-executor-native', name: '@deepseek-ai/dsh-tool-executor-native' },
+  { id: 'tool-executor-ptc', name: '@deepseek-ai/dsh-tool-executor-ptc', disabled: true },
+]
+
+const executorsOf = overrides =>
+  applyPresetOverrides(rowsWithExecutors(), resolveConfig(overrides))
+    .filter(r => r.id === 'tool-executor-native' || r.id === 'tool-executor-ptc')
+
+test('exactly one executor is live, and it is the selected one', () => {
+  for (const [presentation, liveId] of [['native', 'tool-executor-native'], ['ptc', 'tool-executor-ptc']]) {
+    const rows = executorsOf({ presentation })
+    const live = rows.filter(r => r.disabled !== true)
+    assert.equal(live.length, 1, `${presentation} must leave exactly one executor live`)
+    assert.equal(live[0].id, liveId)
+  }
+})
+
+test('the default presentation is native', () => {
+  const live = executorsOf(undefined).filter(r => r.disabled !== true)
+  assert.deepEqual(live.map(r => r.id), ['tool-executor-native'])
+})
+
+test('switching presentation back to ptc is a config change, not an edit', () => {
+  // A deployment with an MCP fan-out flips one key; nothing in the composition
+  // or the prompt filter has to move.
+  const live = executorsOf({ presentation: 'ptc' }).filter(r => r.disabled !== true)
+  assert.deepEqual(live.map(r => r.id), ['tool-executor-ptc'])
+})
+
+// ── fold keys reach the paging row (0.5.0) ──────────────────────────────────
+//
+// README documented `foldedToolPatterns` and `neverFoldToolPatterns` from 0.4.3
+// while `resolveConfig` parsed neither and `applyPresetOverrides` wrote neither:
+// a deployment that set them measured as configured and changed nothing. These
+// pin the plumbing, so the documented contract and the code agree.
+
+test('foldedToolPatterns reaches the paging row as a copy', () => {
+  const values = resolveConfig({ foldedToolPatterns: ['misc@read_image'] })
+  const [row] = applyPresetOverrides(rowsWith(), values).filter(r => r.id === 'paging')
+  assert.deepEqual(row.config.foldedToolPatterns, ['misc@read_image'])
+  values.foldedToolPatterns.push('a2a@a2a_call')
+  assert.deepEqual(row.config.foldedToolPatterns, ['misc@read_image'])
+})
+
+test('neverFoldToolPatterns reaches the paging row as a copy', () => {
+  const values = resolveConfig({ neverFoldToolPatterns: ['read_image'] })
+  const [row] = applyPresetOverrides(rowsWith(), values).filter(r => r.id === 'paging')
+  assert.deepEqual(row.config.neverFoldToolPatterns, ['read_image'])
+  values.neverFoldToolPatterns.push('sidebar_open')
+  assert.deepEqual(row.config.neverFoldToolPatterns, ['read_image'])
+})
+
+test('an empty fold is honoured as "ship no fold", not as "keep the default"', () => {
+  const [row] = applyPresetOverrides(rowsWith(), resolveConfig({ foldedToolPatterns: [] })).filter(r => r.id === 'paging')
+  assert.deepEqual(row.config.foldedToolPatterns, [])
+  // Paging itself stays on: the two keys are separate by design.
+  assert.notEqual(row.disabled, true)
 })
