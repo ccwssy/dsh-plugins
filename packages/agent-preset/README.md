@@ -259,6 +259,32 @@ zstd -dc ~/.dsh/sessions/<cwd-key>/session-*/session.v4.jsonl.zstd \
 
 把部署身份写进前者的效果是污染其他模式；写进后者才是「只在青羽生效」。
 
+### 仓内维护的两份 persona 母版
+
+多机部署时，`$DSH_HOME/qingyu/AGENTS.md` 的正确内容因机器而异（身份名、路径约定、工具链）。
+本仓在 `presets/qingyu/` 下维护两份母版，**按机器取用**：
+
+| 路径 | 目标机器 |
+|---|---|
+| `presets/qingyu/local/AGENTS.md` | Linux 侧 dsh |
+| `presets/qingyu/pc240/AGENTS.md` | Windows 侧 dsh |
+
+两份**结构完全一致**（同一套二级/三级标题序列），只有机器特征值不同：
+身份名、落款、路径写法、通道脚本、环境清单。改规则时两份都要改，
+只改一份会让两侧行为分叉——这正是这两份存在的理由。
+
+两份都被仓根 `.gitignore` 的 `AGENTS.md` 规则覆盖，**不会进入公开仓**：
+母版含内网地址与主机名。部署靠手工复制：
+
+```bash
+cp presets/qingyu/local/AGENTS.md "$DSH_HOME/qingyu/AGENTS.md"
+```
+
+（Windows 侧换成 `presets/qingyu/pc240/AGENTS.md` → `%DSH_HOME%\qingyu\AGENTS.md`。）
+
+**为什么不自动渲染**：加载器按原文读取，不做变量替换；引入模板引擎等于给
+「改一句话」增加一层间接。两份直白文本，diff 就能看出差异。
+
 预设**内部**还有两个可调项，写在 `presets/qingyu/agent.cordis.yml` 的对应行里，
 或在 profile patch 里按行 id 覆盖：
 
@@ -297,13 +323,19 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
 - **不补宿主压根没有的行**。`time-context`（时间段落）与 `tool-schedule`（提醒工具）在
   host 层根本不存行，属于「只有预设才会挂」的项。这里不声明它们，是**有意不要**这项能力，
   不是漏补。
-- **不要 artifact 渲染 / Office / 问询 / 并行工作流**。`present`、`tool-office`、
-  `tool-ask-user`、`workflow-ptc` + `tool-workflow` 同为预设专属行，本模式不用。
+- **不要 artifact 渲染 / Office / 并行工作流**。`present`、`tool-office`、
+  `workflow-ptc` + `tool-workflow` 同为预设专属行，本模式不用。
+  （`tool-ask-user` 曾在此列，2026-12-08 移出：见下条。）
 - **唯一的条件例外**：指令加载器（`agent-instructions`）。Web bundle 把 host 那行
   **无条件 disable**，让每个会话按自己的预设选择指令加载方式；预设不声明这行 = 会话根本读不到
   `AGENTS.md`（实测：`user/message` 里除了任务正文和 cwd 提醒之外什么都没有）。所以预设自己声明
   一行，并**在声明时检查 host 那行是否还在**：host 已启用（一次性 CLI profile 就是）则本行置
   `disabled`，避免同一份指令被投递两次（实测重复时是两条各 7,891 字节的相同基线）。
+- **`tool-ask-user` 用 `mode: timed`，不用 `legacy`**（2026-12-08 加回）。Web profile 下
+  回答者是 `dsh-client-ui-user-questions`：它认领请求、建好卡片，然后等一个**可能没人在看**的
+  浏览器点击。`legacy` 就此永久阻塞，整个 turn 挂在那里；`timed` 到点把「没有回答」当作事实
+  交还给模型，模型继续走。`timeout: 120` 取包 schema 默认值，不是拍脑袋的数字。
+  （往 `mode` 里塞 `legacy` 等于把「没人看 UI」变成「会话卡死」，这是本行存在的唯一理由。）
 - **不写死模型**。provider / model / effort 属部署配置，不属预设。
 - **不认领用户身份**。没有用户名、没有绝对路径、没有主机名、没有端口：工作区目录在组装时
   从会话里读，包目录按模块自身位置解析。
