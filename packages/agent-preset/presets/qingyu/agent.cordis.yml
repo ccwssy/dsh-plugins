@@ -32,14 +32,27 @@
 # official `ptc` preset, which declares the same families.
 #
 # WHAT IS STILL DELIBERATELY NOT DECLARED, and why: `time-context`,
-# `tool-schedule`, `tool-ask-user`, `present`, `tool-office`, `workflow-ptc` and
+# `tool-schedule`, `present`, `tool-office`, `workflow-ptc` and
 # `tool-workflow`. `time-context` (a time-of-day prompt section) and
 # `tool-schedule` (the reminder tool) are the two the Web bundle never disables
 # because the host plane holds no row for them in the first place — they are
 # preset-only rows, so naming them here would ADD a capability rather than
 # restore one. The rest are deliberately out of scope: the persona asks for no
-# artifact rendering, no Office documents, no user-question prompts and no
-# parallel workflow engine. See README "What it deliberately does not do".
+# artifact rendering, no Office documents and no parallel workflow engine.
+# See README "What it deliberately does not do".
+#
+# `tool-ask-user` USED TO BE ON THAT LIST AND NO LONGER IS (2026-12-08). It is
+# now declared below in `mode: timed`. Two reasons:
+#   1. The row has to be named here at all — the Web bundle disables it at host
+#      scope, so absence means the session literally has no ask_user_question
+#      tool (verified: a real session's tool面 was bash/fs/subagent/todo/web
+#      only). "Deliberately out of scope" was written when the persona never
+#      needed to ask; it does now.
+#   2. `legacy` mode blocks forever when the answerer is UI that nobody is
+#      looking at (`dsh-client-ui-user-questions` claims the request, builds a
+#      card, then awaits a browser click that never comes). `timed` releases
+#      the model at the deadline with "no answer arrived" as a fact instead.
+#      timeout=120 is the schema default (`dsh-tool-ask-user/src/index.ts:25`).
 #
 # WHAT THIS PRESET ADDS, and nothing else:
 #   1. the persona — the whole system prompt (see prompt.mjs)
@@ -333,6 +346,16 @@
   name: '@deepseek-ai/dsh-tool-todo'
   config:
     allowParallelInProgress: true
+
+# Ask the user a question, but never block forever waiting for an answer.
+# `mode: timed` matters here: under the web profile the answerer is a UI that
+# nobody may be watching, and `legacy` would hold the turn open indefinitely.
+# timeout=120 is the package schema default, not a hand-picked number.
+- id: tool-ask-user
+  name: '@deepseek-ai/dsh-tool-ask-user'
+  config:
+    mode: timed
+    timeout: 120
 
 - id: tool-web
   name: '@deepseek-ai/dsh-tool-web'
