@@ -3,6 +3,45 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.8.1
+
+**a2a_call 改走 `message/stream` + 空闲超时 —— 长任务不再被「10 分钟硬砍」。**
+
+### 为什么
+
+`AbortSignal.timeout(timeoutMs)` 是**绝对 deadline**，不看数据是否还在流动。
+对端正常处理 20 分钟也会在第 10 分钟被砍断，报 `fetch failed`，而真相是任务
+好好跑着。
+
+实测（2026-12-08，对端 192.168.2.4:9901）：
+- 对端 1415.6s 完成，写了 6385 字答复
+- 连接早被我们自己掐了 → 答复写进一个关闭的 socket
+- 期间还有 5 分钟耗在审批超时上（已另行修复）
+
+### 改法
+
+1. `message/send` → `message/stream`（SSE）。9901 每 5 秒发一行 `: keepalive`。
+2. 固定超时 → **空闲超时**：只有「10 分钟没有任何字节」才算失联。
+   收到心跳就重置计时器。配置项 `a2aPeerTimeoutMs` 语义随之变成空闲窗口，
+   数值不用改。
+3. SSE 事件按真实序列解析（实测 9901 的输出）：
+   `task.status=SUBMITTED` → `statusUpdate=WORKING` → `: keepalive` →
+   `artifactUpdate.parts[].text` → `statusUpdate=COMPLETED` → `: done`。
+   终态判据是「状态进 COMPLETED/FAILED/CANCELED」，**不是**「有 result 字段」
+   —— 后者会让调用方在 SUBMITTED 就返回空答复。
+4. 对端不支持 SSE 时自动退回同步 JSON（老桥/老 Hermes 兼容）。
+
+### 验证（都是实跑）
+
+| 场景 | 结果 |
+|---|---|
+| 假 SSE 对端：4s 任务 / 3s 空闲超时，每 1s 心跳 | ✅ 成功 3.1s，正文完整 |
+| 假对端：全程静默 4s / 3s 空闲超时 | ✅ 准时 3.0s 报 `idle for 3000 ms` |
+| 老对端：只回 application/json | ✅ 兼容，退回同步路径 |
+| **真实 9901 端到端** | ✅ `state=TASK_STATE_COMPLETED` `text="OK"` 5.3s |
+
+—— 喵
+
 ## v0.8.0
 
 **新增 `/approvals` 前缀 —— 独立监听上的第二个路由前缀，端口没变。**
