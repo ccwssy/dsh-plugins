@@ -1,5 +1,41 @@
 # CHANGELOG — dsh-approval-rt
 
+## 0.3.0 (2026-12-09)
+
+**已收尾的结局可读**：按 `docs/dsh-plugins-dsh-approval-settled-requirement.md`
+实现。`authority=timeout` 一直存在（`settle(id, 'rejected', 'timeout')`），但
+`registry` 只暴露 `list` / `stats` / `decide`，消费方只能看到
+`pendingCount 1→0`、`retainedCount +1` —— 拿不到 `outcome`，也拿不到
+`decidedBy`，`scripts/gates/a2a.py` 的 `authority_of()` 因此永远没有素材。
+
+### 新增
+
+- `PendingApprovals.listSettled()`：已收尾明细，按 `settledAt` **倒序**
+  （最新在前，消费方取第一条即最近一次结局）。每条只含五个字段：
+  `id` / `toolName` / `outcome` / `decidedBy` / `settledAt` —— 请求快照
+  （`reason` / `sessionId` / `callId`）刻意不出这个门，消费方要的是归因，
+  不是审批正文。
+- `createApprovalRegistry` 的 `settled()`：上述明细的对外出口。
+- `GET /approvals` 应答体新增 `retained`（数组）。**明细必须走
+  `stats()` 展开**：宿主（`web-submit` 的 `approvals-host.js`）只把
+  `list()` 与 `stats()` 展开进应答体，新开的方法带不出去。
+
+### 不变（刻意）
+
+- `DECISION_OUTCOMES` 仍是 `allowed-once` / `rejected`。超时**不**改成
+  `timeout`：内核只认这两个值，改了会让审批无法结算、turn 挂死 —— 那正是
+  本插件要修的病。来源信息本来就该走 `decidedBy`。
+- `timeoutMs` / `retentionMs` 默认值与超时行为（`settle(id, 'rejected',
+  'timeout')`）完全不变。
+- 状态码口径（200 / 400 / 404 / 409）不变；不新增端口。
+- `stats()` 仍**不含** `pending` 键（同名键会静默把列表覆盖成数字）。
+- 老消费方只读 `ok` / `pending` / `pendingCount` / `retainedCount` 时行为
+  逐字不变，把 `retained` 当不存在即可。
+- 明细与 `retainedCount` 同源同一个 `#prune()`：过 `retentionMs` 一起消失，
+  不额外延长保留。
+
+@author 小鱼
+
 ## 0.2.0 (2026-12-05)
 
 **零新增端口**：审批面从「自开一个监听」改为挂在 `dsh-web-submit` 的独立

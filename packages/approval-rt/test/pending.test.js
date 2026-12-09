@@ -321,3 +321,101 @@ test('终态记录过保留期后被清掉', async () => {
     assert.throws(() => pending.lookup(record.id), (error) => error.code === ERROR_UNKNOWN);
     pending.close();
 });
+
+// ── 0.3.0：已收尾明细（approval-settled） ───────────────────────────────
+
+test('listSettled：超时收尾的明细里 decidedBy=timeout，outcome 仍是 rejected', async () => {
+    const pending = new PendingApprovals({ timeoutMs: 20, retentionMs: 60000 });
+    const record = pending.open(makeRequest());
+    try {
+        await record.promise;
+        const [first] = pending.listSettled();
+        assert.equal(first.id, record.id);
+        assert.equal(first.toolName, 'write');
+        assert.equal(first.outcome, 'rejected', 'outcome 契约不变：超时也是 rejected');
+        assert.equal(first.decidedBy, 'timeout');
+        assert.equal(first.settledAt, pending.lookup(record.id).settledAt);
+    } finally {
+        pending.close();
+    }
+});
+
+test('listSettled：主控回填的明细里 decidedBy=master', () => {
+    const pending = new PendingApprovals({ timeoutMs: 5000, retentionMs: 60000 });
+    const record = pending.open(makeRequest());
+    try {
+        pending.decide(record.id, 'allowed-once');
+        const [first] = pending.listSettled();
+        assert.equal(first.id, record.id);
+        assert.equal(first.outcome, 'allowed-once');
+        assert.equal(first.decidedBy, 'master');
+    } finally {
+        pending.close();
+    }
+});
+
+test('listSettled：按 settledAt 倒序，最新在前；只含已收尾', () => {
+    let now = 1000;
+    const pending = new PendingApprovals({ timeoutMs: 60000, retentionMs: 60000, now: () => now });
+    const older = pending.open(makeRequest({ session: { id: 's-1', log: [] } }));
+    now += 10;
+    const newer = pending.open(makeRequest({ session: { id: 's-2', log: [] } }));
+    const stillPending = pending.open(makeRequest({ session: { id: 's-3', log: [] } }));
+    try {
+        pending.decide(older.id, 'rejected');
+        now += 10;
+        pending.decide(newer.id, 'allowed-once');
+        const list = pending.listSettled();
+        assert.deepEqual(list.map((item) => item.id), [newer.id, older.id], '最新收尾的排第一');
+        assert.equal(list.some((item) => item.id === stillPending.id), false, '待决项不在明细里');
+    } finally {
+        pending.close();
+    }
+});
+
+test('listSettled：明细只给结局五字段，不带审批正文', () => {
+    const pending = new PendingApprovals({ timeoutMs: 5000, retentionMs: 60000 });
+    const record = pending.open(makeRequest({
+        reason: 'escalate sandbox to danger-full-access: 需要写到会话 cwd 之外',
+    }));
+    try {
+        pending.decide(record.id, 'rejected');
+        const [first] = pending.listSettled();
+        assert.deepEqual(Object.keys(first).sort(), ['decidedBy', 'id', 'outcome', 'settledAt', 'toolName']);
+        assert.equal(JSON.stringify(first).includes('escalate sandbox'), false, '明细里不许有正文');
+        assert.equal(JSON.stringify(first).includes('session'), false, '明细里不许有会话 id');
+    } finally {
+        pending.close();
+    }
+});
+
+test('listSettled：过 retentionMs 后明细消失，与 retainedCount 同步', async () => {
+    let now = 1000;
+    const pending = new PendingApprovals({ timeoutMs: 60000, retentionMs: 1000, now: () => now });
+    const record = pending.open(makeRequest());
+    try {
+        pending.decide(record.id, 'rejected');
+        assert.equal(pending.listSettled().length, 1);
+        assert.equal(pending.stats().retainedCount, 1);
+        now += 5000;
+        assert.equal(pending.listSettled().length, 0, '明细必须随保留期一起消失');
+        assert.equal(pending.stats().retainedCount, 0, '计数必须同步下降');
+    } finally {
+        pending.close();
+    }
+});
+
+test('listSettled：shutdown / abort 收尾同样可读，归因不丢', () => {
+    const controller = new AbortController();
+    const pending = new PendingApprovals({ timeoutMs: 60000, retentionMs: 60000 });
+    const record = pending.open(makeRequest({ signal: controller.signal }));
+    controller.abort();
+    try {
+        const [first] = pending.listSettled();
+        assert.equal(first.id, record.id);
+        assert.equal(first.outcome, 'cancelled');
+        assert.equal(first.decidedBy, 'abort');
+    } finally {
+        pending.close();
+    }
+});

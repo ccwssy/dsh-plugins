@@ -72,13 +72,14 @@ function failure(error) {
  * 绕过本模块的状态码口径。
  *
  * @param options.pending - {@link PendingApprovals} 实例。
- * @returns `{ list, stats, decide }`。
+ * @returns `{ list, stats, settled, decide }`。
  * @throws 当 `pending` 不像一张登记表时（接线错误要在挂载期炸）。
  */
 export function createApprovalRegistry(options = {}) {
     const pending = options.pending;
     if (pending === null || typeof pending !== 'object'
         || typeof pending.listPending !== 'function'
+        || typeof pending.listSettled !== 'function'
         || typeof pending.stats !== 'function'
         || typeof pending.decide !== 'function') {
         throw new Error('createApprovalRegistry needs a PendingApprovals instance');
@@ -95,9 +96,23 @@ export function createApprovalRegistry(options = {}) {
          *
          * 刻意不含 `pending` 键：宿主会把 `stats()` 展开进应答体，同名键会
          * 静默把待决**列表**覆盖成一个数字。
+         *
+         * `retained` 明细走这里而不是新开一个方法，是因为宿主只展开
+         * `list()` 与 `stats()`（`approvals-host.js`）—— 明细必须由这两者之一
+         * 带出去，否则外部消费方永远读不到 `decidedBy`。
          */
         stats() {
-            return pending.stats();
+            return { ...pending.stats(), retained: pending.listSettled() };
+        },
+
+        /**
+         * 已收尾明细（按 `settledAt` 倒序，最新在前）。
+         *
+         * `outcome` 只有 `allowed-once` / `rejected` 两种取值，超时与主控回填
+         * 在它上面分不开；来源信息在 `decidedBy` 里，只能靠这份明细外泄。
+         */
+        settled() {
+            return pending.listSettled();
         },
 
         /**
