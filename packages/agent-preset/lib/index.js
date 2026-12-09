@@ -93,6 +93,18 @@ const LSP_ROW_ID = 'lsp-stack'
 const LSP_PROVIDER_ROW_ID = 'lsp-stdio'
 
 /**
+ * Largest timer delay Node schedules as configured; `dsh-lsp-stdio` rejects a
+ * larger value at apply time, which would fail the preset mount.
+ */
+const MAX_TIMER_DELAY_MS = 2147483647
+
+/** Server fields the provider validates with `assertTimer`. */
+const LSP_TIMER_FIELDS = ['shutdownTimeoutMs', 'killGraceMs']
+
+/** Server fields the provider validates with `assertPositiveInteger`. */
+const LSP_SIZE_FIELDS = ['maxMessageBytes', 'maxStderrBytes', 'maxDocumentBytes']
+
+/**
  * Row that injects this preset's OWN instruction file (the `qingyu/AGENTS.md`
  * split described in that row's comments). Distinct from `agent-instructions`,
  * which owns the deployment-wide chains the loader reads for every preset.
@@ -243,9 +255,12 @@ function positiveIntegerOption(value, field, fallback) {
  *
  * The shape is the provider's own, and every field is checked here rather than
  * left to the provider: `command` and `extensionToLanguage` are resolved at LOAD
- * time, and one bad entry makes the provider register NO server at all. Failing
- * the config (a reported issue on the settings surface) is far better than a
- * preset that mounts and answers "no provider for this file" for every query.
+ * time, and one bad entry makes the provider register NO server at all. The
+ * provider also rejects its timer and byte-budget fields at apply time
+ * (`assertTimer` / `assertPositiveInteger` in dsh-lsp-stdio), and a throw there
+ * fails the preset MOUNT — a session that cannot start, not a feature that is
+ * merely absent. Both classes are therefore rejected here, where the settings
+ * surface can report them.
  *
  * A deep copy is returned because the value is written into preset rows that
  * outlive this call; aliasing let a caller mutate live rows afterwards.
@@ -285,9 +300,37 @@ function lspServersOption(value, field) {
         throw new TypeError(`${name}: ${at}.extensionToLanguage.${extension} must be a non-empty language id`)
       }
     }
-    copy[serverId] = definition.args === undefined
-      ? { ...definition, extensionToLanguage: { ...map } }
-      : { ...definition, args: [...definition.args], extensionToLanguage: { ...map } }
+    for (const timerField of LSP_TIMER_FIELDS) {
+      const timer = definition[timerField]
+      if (timer === undefined) continue
+      if (!Number.isInteger(timer) || timer < 1 || timer > MAX_TIMER_DELAY_MS) {
+        throw new TypeError(`${name}: ${at}.${timerField} must be a positive integer no greater than ${MAX_TIMER_DELAY_MS}`)
+      }
+    }
+    for (const sizeField of LSP_SIZE_FIELDS) {
+      const size = definition[sizeField]
+      if (size === undefined) continue
+      if (!Number.isInteger(size) || size < 1) {
+        throw new TypeError(`${name}: ${at}.${sizeField} must be a positive integer`)
+      }
+    }
+    if (definition.env !== undefined) {
+      const env = definition.env
+      if (typeof env !== 'object' || env === null || Array.isArray(env)) {
+        throw new TypeError(`${name}: ${at}.env must be a map of variable name to string`)
+      }
+      for (const [key, entry] of Object.entries(env)) {
+        if (typeof entry !== 'string') {
+          throw new TypeError(`${name}: ${at}.env.${key} must be a string`)
+        }
+      }
+    }
+    copy[serverId] = {
+      ...definition,
+      ...(definition.args === undefined ? {} : { args: [...definition.args] }),
+      ...(definition.env === undefined ? {} : { env: { ...definition.env } }),
+      extensionToLanguage: { ...map },
+    }
   }
   return copy
 }
@@ -377,6 +420,9 @@ export function hostComposesInstructions(ctx) {
  * carries is touched: the overlay narrows what the composition declared, it
  * never invents a mount the preset did not have. An unset option writes no key
  * at all, so the row keeps the value the composition declares.
+ *
+ * One option REMOVES a row instead of rewriting it: `lsp: false` drops the
+ * `lsp-stack` group, because a group's `disabled` flag is ignored by the loader.
  * @param rows - the parsed composition rows.
  * @param values - this activation's effective settings.
  * @param options - facts about the deployment this declaration lands in.
@@ -384,7 +430,15 @@ export function hostComposesInstructions(ctx) {
  * @returns a new row list with the overlay applied.
  */
 export function applyPresetOverrides(rows, values, options = {}) {
-  return rows.map(row => {
+  // Turning the LSP realm off REMOVES its row: the loader's `disabled` getter
+  // answers `false` for every group row (`if (this.options.group) return false`),
+  // so flagging a group is a silent no-op — the rows mount and language servers
+  // spawn anyway. `group: false` is not the alternative: the children stay in the
+  // tree with no fiber, the mount audit reports them as never started, and the
+  // whole preset fails. Filtering is the only shape that leaves neither the
+  // realm nor a `lsp` tool that can never answer.
+  const visibleRows = values.lsp === false ? rows.filter(row => row.id !== LSP_ROW_ID) : rows
+  return visibleRows.map(row => {
     // Exactly one executor is live. The composition declares the pair with
     // `native` enabled; this turns the other one on for a `ptc` deployment.
     // Written as "disable every executor that is not the selection" rather than
@@ -461,10 +515,6 @@ export function applyPresetOverrides(rows, values, options = {}) {
       }
     }
     if (row.id === LSP_ROW_ID) {
-      // `lsp: false` removes the whole realm rather than just the provider:
-      // a group mounted without its provider row would leave `tool-lsp` on the
-      // surface answering "no provider for this file" on every call.
-      if (!values.lsp) return { ...row, disabled: true }
       if (values.lspServers === undefined) return row
       // A deployment's list REPLACES the packaged one — the same contract
       // `pagedToolPatterns` follows. The packaged `go` entry is a floor that

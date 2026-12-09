@@ -227,8 +227,8 @@ zstd -dc ~/.dsh/sessions/<cwd-key>/session-*/session.v4.jsonl.zstd \
 | `presetInstructions` | boolean | `true` | 是否注入本预设**专属**的指令文件（`preset-instructions` 行）。`false` = 该行不声明 |
 | `presetInstructionFile` | string | `'qingyu/AGENTS.md'` | 专属指令文件路径，相对 `$DSH_HOME`（`~/.dsh`）；绝对路径原样使用 |
 | `presetInstructionsMaxBytes` | integer >= 1 | `65536` | 专属指令文件的字节上限，超限视为缺失并告警一次 |
-| `lsp` | boolean | `true` | 是否挂 LSP 三件套（`lsp-stack` 组）。`false` = 整组不声明，会话里没有 `lsp` 工具；不会有「工具在但永远回 no provider」的中间态 |
-| `lspServers` | map | 只有 `go`（`gopls`） | 传给 `dsh-lsp-stdio` 的完整 `servers` 清单，**整体替换**预设值（不是合并）。每项必须含 `command` 与非空的 `extensionToLanguage`（键以 `.` 开头），可选 `args`。形状不对时在设置面**报错**而不是挂上一个永远回 no provider 的 provider |
+| `lsp` | boolean | `true` | 是否挂 LSP 三件套（`lsp-stack` 组）。`false` = 把该组**整行从组合里移除**（loader 对 group 行的 `disabled` 恒为 `false`，所以不能靠打标记关组），会话里没有 `lsp` 工具；不会有「工具在但永远回 no provider」的中间态 |
+| `lspServers` | map | 只有 `go`（`gopls`） | 传给 `dsh-lsp-stdio` 的完整 `servers` 清单，**整体替换**预设值（不是合并）。每项必须含 `command` 与非空的 `extensionToLanguage`（键以 `.` 开头），可选 `args` / `env`（string map）/ `shutdownTimeoutMs` · `killGraceMs`（正整数，≤ 2147483647）/ `maxMessageBytes` · `maxStderrBytes` · `maxDocumentBytes`（正整数）。这些字段 provider 会在 apply 时拒绝并**导致整个预设挂载失败**，所以在设置面就校验 |
 
 > **v1.0.0 修过的坑**：上表里 `foldedToolPatterns` 与 `neverFoldToolPatterns` 从 0.4.3 起
 > 就写在这里，但 `resolveConfig` **没有解析、`applyPresetOverrides` 没有写入**这两个键——

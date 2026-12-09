@@ -70,6 +70,19 @@ export const PLAN_POLICY_SECTION_NAME = 'plan:policy'
 export const PTC_SECTION_NAMES = ['tools:ptc-only', 'tools:sdk']
 
 /**
+ * Section owned by `@deepseek-ai/dsh-tool-lsp`: the English usage guidance for
+ * the `lsp` tool (definitions, references, implementations, hover).
+ *
+ * It MUST be on this allowlist. The filter is a whitelist, so a section the
+ * preset does not name is dropped — CHANGELOG v1.0.0 promised the tool "brings
+ * its own guidance paragraph", and until v1.0.1 that paragraph never reached the
+ * model: the tool was usable but undocumented beyond its short description.
+ * Naming it is inert when `lsp: false` removes the realm, because a section that
+ * was never registered is never filtered in.
+ */
+export const LSP_SECTION_NAME = 'tool:lsp'
+
+/**
  * Prepended to the rendered workspace directory line.
  *
  * English, like every other string that reaches the model. A mixed-language
@@ -124,6 +137,7 @@ export function narrowSections(assembled, agent, options) {
     ...PERSONA_SECTION_NAMES,
     ...(options.keepPlanPolicy ? [PLAN_POLICY_SECTION_NAME] : []),
     ...(carriesRunCode ? PTC_SECTION_NAMES : []),
+    LSP_SECTION_NAME,
   ])
   const sections = assembled.sections.filter(section => keep.has(section?.name))
   if (sections.length === 0) return undefined
