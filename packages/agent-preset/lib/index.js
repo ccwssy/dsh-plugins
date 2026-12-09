@@ -76,6 +76,23 @@ const PRESENTATION_ROWS = { native: 'tool-executor-native', ptc: 'tool-executor-
 const PAGING_ROW_ID = 'paging'
 
 /**
+ * Group row that owns the LSP triple (`dsh-lsp` + `dsh-lsp-stdio` +
+ * `dsh-tool-lsp`) inside one `isolate.lsp` realm.
+ *
+ * The realm is not decoration: `dsh-lsp` provides the `lsp` service, and a
+ * service row left at the top level of a preset publishes into the ROOT store,
+ * which makes the registry reject the whole mount with
+ * `Preset services require isolate realms: lsp`. The session then fails to
+ * start — not "LSP is unavailable". Rows are addressed by id, and the group is
+ * addressed here so `lsp` / `lspServers` can disable or reconfigure the realm
+ * without the composition having to be edited.
+ */
+const LSP_ROW_ID = 'lsp-stack'
+
+/** Child row inside {@link LSP_ROW_ID} that carries the `servers` map. */
+const LSP_PROVIDER_ROW_ID = 'lsp-stdio'
+
+/**
  * Row that injects this preset's OWN instruction file (the `qingyu/AGENTS.md`
  * split described in that row's comments). Distinct from `agent-instructions`,
  * which owns the deployment-wide chains the loader reads for every preset.
@@ -222,6 +239,60 @@ function positiveIntegerOption(value, field, fallback) {
 }
 
 /**
+ * Validate a deployment-supplied `servers` map for `dsh-lsp-stdio`.
+ *
+ * The shape is the provider's own, and every field is checked here rather than
+ * left to the provider: `command` and `extensionToLanguage` are resolved at LOAD
+ * time, and one bad entry makes the provider register NO server at all. Failing
+ * the config (a reported issue on the settings surface) is far better than a
+ * preset that mounts and answers "no provider for this file" for every query.
+ *
+ * A deep copy is returned because the value is written into preset rows that
+ * outlive this call; aliasing let a caller mutate live rows afterwards.
+ * @param value - the raw `lspServers` config value.
+ * @returns the normalized map, or undefined when unset.
+ */
+function lspServersOption(value, field) {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError(`${name}: ${field} must be a map of server definitions keyed by server id`)
+  }
+  const entries = Object.entries(value)
+  if (entries.length === 0) throw new TypeError(`${name}: ${field} must declare at least one server`)
+  const copy = {}
+  for (const [serverId, definition] of entries) {
+    const at = `${field}.${serverId}`
+    if (typeof definition !== 'object' || definition === null || Array.isArray(definition)) {
+      throw new TypeError(`${name}: ${at} must be a server definition object`)
+    }
+    if (typeof definition.command !== 'string' || definition.command.trim() === '') {
+      throw new TypeError(`${name}: ${at}.command must be a non-empty string`)
+    }
+    if (definition.args !== undefined) {
+      if (!Array.isArray(definition.args) || definition.args.some(argument => typeof argument !== 'string')) {
+        throw new TypeError(`${name}: ${at}.args must be an array of strings`)
+      }
+    }
+    const map = definition.extensionToLanguage
+    if (typeof map !== 'object' || map === null || Array.isArray(map) || Object.keys(map).length === 0) {
+      throw new TypeError(`${name}: ${at}.extensionToLanguage must be a non-empty map of dotted extension to language id`)
+    }
+    for (const [extension, language] of Object.entries(map)) {
+      if (typeof extension !== 'string' || !extension.startsWith('.')) {
+        throw new TypeError(`${name}: ${at}.extensionToLanguage keys must start with a dot, got ${JSON.stringify(extension)}`)
+      }
+      if (typeof language !== 'string' || language.trim() === '') {
+        throw new TypeError(`${name}: ${at}.extensionToLanguage.${extension} must be a non-empty language id`)
+      }
+    }
+    copy[serverId] = definition.args === undefined
+      ? { ...definition, extensionToLanguage: { ...map } }
+      : { ...definition, args: [...definition.args], extensionToLanguage: { ...map } }
+  }
+  return copy
+}
+
+/**
  * Read one activation field. The Host validates a profile config and hands
  * volatile fields over as references, so a read goes through `get()`.
  */
@@ -255,6 +326,8 @@ export function resolveConfig(config) {
     presetInstructions: booleanOption(readField(config?.presetInstructions, undefined), 'presetInstructions', true),
     presetInstructionFile: stringOption(readField(config?.presetInstructionFile, undefined), 'presetInstructionFile', DEFAULT_PRESET_INSTRUCTION_FILE),
     presetInstructionsMaxBytes: positiveIntegerOption(readField(config?.presetInstructionsMaxBytes, undefined), 'presetInstructionsMaxBytes', DEFAULT_INSTRUCTIONS_MAX_BYTES),
+    lsp: booleanOption(readField(config?.lsp, undefined), 'lsp', true),
+    lspServers: lspServersOption(readField(config?.lspServers, undefined), 'lspServers'),
   }
 }
 
@@ -385,6 +458,26 @@ export function applyPresetOverrides(rows, values, options = {}) {
           file: values.presetInstructionFile,
           maxBytes: values.presetInstructionsMaxBytes,
         },
+      }
+    }
+    if (row.id === LSP_ROW_ID) {
+      // `lsp: false` removes the whole realm rather than just the provider:
+      // a group mounted without its provider row would leave `tool-lsp` on the
+      // surface answering "no provider for this file" on every call.
+      if (!values.lsp) return { ...row, disabled: true }
+      if (values.lspServers === undefined) return row
+      // A deployment's list REPLACES the packaged one — the same contract
+      // `pagedToolPatterns` follows. The packaged `go` entry is a floor that
+      // spawns everywhere; merging machine-specific entries into it would make
+      // "what does this deployment actually run" unreadable from either side.
+      const children = Array.isArray(row.config) ? row.config : []
+      const servers = structuredClone(values.lspServers)
+      return {
+        ...row,
+        config: children.map(child => {
+          if (child.id !== LSP_PROVIDER_ROW_ID) return child
+          return { ...child, config: { ...child.config, servers } }
+        }),
       }
     }
     return row

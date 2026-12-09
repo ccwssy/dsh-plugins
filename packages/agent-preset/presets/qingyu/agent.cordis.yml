@@ -453,28 +453,23 @@
 # 不准的（同名、同前缀、字符串里出现的名字都会命中）。LSP 给的是编译器/
 # 语言服务器认可的真位置。这是本预设从「能改代码」到「改得对的代码」的差别。
 #
-# ⚠️ 能力的**边界**必须写清，否则部署会误判：
-#   `command` 在 provider **load 时**解析，一个坏条目会让**所有** provider
-#   都不注册。所以 server 清单不是「可选的锦上添花」，而是「写错就全废」。
-#   本行因此采用 `serverCandidates` 方案：由部署侧在 profile patch 里给出清单，
-#   预设本身**不写死任何具体 server**（否则就是把部署环境钉进预设，违反本仓
-#   通用化硬约束）。
+# ── 为什么这三行必须是一个 `isolate.lsp` 组 ─────────────────────────────────
 #
-# 为什么不写在 `agent.cordis.yml` 里直接指定 pyright/gopls：
-#   路径因机器而异（取决于该机的 npm 全局前缀或系统的 bin 目录）。
-#   写死 = 换台机器就整段失效。
+# `dsh-lsp` 提供的是 cordis 服务 `lsp`。预设树在注册表里是**自己的 realm**，
+# 顶层平铺的服务行会把实现发布进 ROOT store，于是 `ctx.agentPresets` 在挂载
+# 结束的审计里直接拒绝整棵预设树：
 #
-# 部署侧需要给出的形状（写在 profile 的 cordis.patch.yml 里，按行 id 覆盖）：
+#     Preset services require isolate realms: lsp
 #
-#   - id: lsp-stdio
-#     name: '@deepseek-ai/dsh-lsp-stdio'
-#     config:
-#       servers:
-#         python:     { command: pyright-langserver, args: ['--stdio'], extensionToLanguage: { '.py': python } }
-#         typescript: { command: typescript-language-server, args: ['--stdio'], extensionToLanguage: { '.ts': typescript, '.tsx': typescriptreact } }
-#         go:         { command: gopls, extensionToLanguage: { '.go': go } }
+# 后果不是「LSP 不可用」，是**会话起不来**——注册表把 mount 判为失败，整套预设
+# 全部回滚。1.0.0 正是把这三行平铺在顶层发出去的，本机升级当天就撞上了
+# （2026-12-08，见 CHANGELOG v1.0.1）。同文件里 `compaction`、`planning`、
+# `workflow` 三个组早就是这个形状，原因完全相同。
 #
-# 三条实测过的注意点（本机验证，见 CHANGELOG v1.0.0 §12）：
+# 消费者必须留在**同一个 realm 内**：`ctx.lsp` 按 realm 解析，组外的 `tool-lsp`
+# 看不到组内的 provider，会以「没有 provider」的形式静默降级。
+#
+# 另外三条实测过的注意点（见 CHANGELOG v1.0.0 §12）：
 #   1. `command` 写**裸命令名**，不写绝对路径 —— provider 会在 child PATH 上解析，
 #      这样换机器不用改配置。
 #   2. Windows 上 npm 全局装的是 `.cmd` 包装脚本，而 provider **不带 shell** spawn
@@ -484,64 +479,49 @@
 #   3. TypeScript 7.x **移除了 tsserver**（改成原生实现），而
 #      `typescript-language-server` 需要 TS 5.x 的 `tsserver.js`。装 7 会报
 #      "Could not find a valid TypeScript installation"。
-- id: 'lsp'
-  name: '@deepseek-ai/dsh-lsp'
-
-# `servers` 是**必填**且必须非空（provider 在 load 时解析每个 command，
-# `servers: {}` 会让整行注册失败）。所以预设给一个真实可用的最小默认，
-# 部署侧用同名行在 profile patch 里**整体覆盖**成自己机器上的完整清单。
-#
-# 默认只写 `go`，理由是实测结论而不是偏好：
-#   - `gopls` 是**单个 .exe**，裸命令名就能 spawn，跨平台行为一致
-#   - node 系的 server 在 win32 上是 `.cmd` 包装脚本，而 provider
-#     **不带 shell** spawn（README: "launched without a shell"），裸名会
-#     ENOENT。本机实测：`pyright-langserver` / `typescript-language-server`
-#     裸名 spawn 双双失败，`gopls` 成功。
-#
-# 所以 py / ts 的清单属于**部署配置**，不写进预设（写了也是坏的，在这台机器上
-# 直接让整行注册失败）。部署侧按自己的平台补，写法见下面注释与 README。
-#
-# ── 部署侧补 py / ts 的两种写法 ─────────────────────────────────────────────
-#
-# win32（npm 全局装的是 .cmd，必须绕开）—— `command` 用 node，`args` 首项给
-# 真实 js 入口的绝对路径。绝对路径出现在 **profile** 里是合理的：profile 本来
-# 就是部署特有的文件，通用化约束管的是预设本身。
-#
-#   - id: lsp-stdio
-#     name: '@deepseek-ai/dsh-lsp-stdio'
-#     config:
-#       servers:
-#         go:         { command: gopls, extensionToLanguage: { '.go': go } }
-#         python:
-#           command: node
-#           args: ['<npm-global>/node_modules/pyright/index.js', '--stdio']
-#           extensionToLanguage: { '.py': python, '.pyi': python }
-#         typescript:
-#           command: node
-#           args: ['<npm-global>/node_modules/typescript-language-server/lib/cli.mjs', '--stdio']
-#           extensionToLanguage: { '.ts': typescript, '.tsx': typescriptreact }
-#
-# POSIX（`.cmd` 问题不存在，裸名即可）：
-#
-#         python:     { command: pyright-langserver, args: ['--stdio'], extensionToLanguage: { '.py': python } }
-#         typescript: { command: typescript-language-server, args: ['--stdio'], extensionToLanguage: { '.ts': typescript } }
-#
-# ⚠️ TypeScript 版本陷阱：`typescript-language-server` 需要 TS **5.x** 的
-#    `tsserver.js`。TS **7.x 已移除 tsserver**（改成原生实现），装 7 会报
-#    "Could not find a valid TypeScript installation"。
-- id: lsp-stdio
-  name: '@deepseek-ai/dsh-lsp-stdio'
+- id: lsp-stack
+  name: cordis:group
+  group: true
+  # 服务名就是 `lsp`（`dsh-lsp` 里 `super(ctx, "lsp")`）。少这一行，整棵预设树
+  # 会被注册表判为「服务泄漏」而拒绝挂载。
+  isolate:
+    lsp: true
   config:
-    servers:
-      go:
-        command: gopls
-        extensionToLanguage:
-          '.go': go
+    - id: 'lsp'
+      name: '@deepseek-ai/dsh-lsp'
 
-# 工具行的 `timeoutMs` 由 `dsh-tool-call-timeout-policy` 执行（host 层已挂载），
-# 覆盖完整的 open/query/close 生命周期。60 秒是包默认值，不手调。
-- id: tool-lsp
-  name: '@deepseek-ai/dsh-tool-lsp'
+    # `servers` 是**必填**且必须非空（provider 在 load 时解析每个 command，
+    # `servers: {}` 会让整行注册失败）。所以预设给一个真实可用的最小默认，
+    # 部署侧用本插件 config 的 `lspServers` **整体覆盖**成自己机器上的完整清单
+    # ——那是唯一能把清单写进这一行的通道（`applyPresetOverrides` 在 lib/index.js
+    # 里按行 id 定位并替换 `config.servers`）。
+    #
+    # ⚠️ 不要往 profile patch 里再加 `- id: lsp-stdio` 行来「覆盖」它。profile 层
+    #    是 host 层，那一行不会命中这里，而是另挂一份同服务的 host 行，结果是
+    #    `service "lsp" has been registered at <Lsp>`；删掉 host 行则退回上面那条
+    #    isolate 拒绝。2026-12-08 本机把这两条路都走了一遍，别再走第三遍。
+    #
+    # 默认只写 `go`，理由是实测结论而不是偏好：
+    #   - `gopls` 是**单个 .exe**，裸命令名就能 spawn，跨平台行为一致
+    #   - node 系的 server 在 win32 上是 `.cmd` 包装脚本，而 provider
+    #     **不带 shell** spawn，裸名会 ENOENT。实测：`pyright-langserver` /
+    #     `typescript-language-server` 裸名 spawn 双双失败，`gopls` 成功。
+    #
+    # py / ts 的清单因此属于**部署配置**，写法见 README "Configuration" 的
+    # `lspServers`。绝对路径出现在部署配置里是合理的：通用化约束管的是预设本身。
+    - id: lsp-stdio
+      name: '@deepseek-ai/dsh-lsp-stdio'
+      config:
+        servers:
+          go:
+            command: gopls
+            extensionToLanguage:
+              '.go': go
+
+    # 工具行的 `timeoutMs` 由 `dsh-tool-call-timeout-policy` 执行（host 层已挂载），
+    # 覆盖完整的 open/query/close 生命周期。60 秒是包默认值，不手调。
+    - id: tool-lsp
+      name: '@deepseek-ai/dsh-tool-lsp'
 
 # ── workflow：并行编排 ──────────────────────────────────────────────────────
 #

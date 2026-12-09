@@ -2,6 +2,68 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.0.1
+
+**修 1.0.0 的一个「会话起不来」缺陷：LSP 三件套平铺在预设顶层，注册表拒绝挂载整棵预设树。**
+
+### 1. 根因：`lsp` 服务泄漏到 root realm
+
+`@deepseek-ai/dsh-lsp` 提供的是 cordis 服务 `lsp`。预设树在注册表里是**自己的 realm**，
+顶层平铺的服务行会把实现发布进 ROOT store，于是 `ctx.agentPresets` 在挂载结束的审计里
+直接失败：
+
+```
+Preset services require isolate realms: lsp
+```
+
+后果不是「LSP 不可用」，是**预设挂载失败、会话创建不出来**——浏览器里只看到「青羽预设
+加载失败」。同文件里 `compaction`、`planning`、`workflow` 三个组早就是这个形状，
+1.0.0 加 LSP 时漏了这层。本机 2026-12-08 升级当天撞上，A2A 桥的投递前检查先报
+`service "lsp" has been registered at <Lsp>`，删掉 host 行后变成 isolate 拒绝。
+
+### 2. 修复：`lsp-stack` 组 + `isolate.lsp`
+
+`lsp` / `lsp-stdio` / `tool-lsp` 收进一个 `lsp-stack` 组：
+
+```yaml
+- id: lsp-stack
+  name: cordis:group
+  group: true
+  isolate:
+    lsp: true
+  config:
+    - id: 'lsp'
+      name: '@deepseek-ai/dsh-lsp'
+    - id: lsp-stdio
+      name: '@deepseek-ai/dsh-lsp-stdio'
+      ...
+    - id: tool-lsp
+      name: '@deepseek-ai/dsh-tool-lsp'
+```
+
+消费者必须留在**同一 realm 内**：`ctx.lsp` 按 realm 解析，组外的 `tool-lsp` 看不到组内
+provider，会静默降级为「no provider for this file」——不报错，只是每次调用白跑。
+
+### 3. 部署清单的通道换成 config（1.0.0 的文档写错了）
+
+1.0.0 的 README / §11 说 py / ts 清单「在 profile patch 里按 `lsp-stdio` 行 id 覆盖」。
+**这条是错的**：profile 层是 host 层，写同 id 行不会命中预设里的行，只会**再挂一份**
+同服务的 host 行（`service "lsp" has been registered at <Lsp>`）；把 host 行删掉则退回
+上面那条 isolate 拒绝。两条路本机都走过。新增两个配置键：
+
+| 键 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `lsp` | boolean | `true` | 整组开关。`false` = 不声明 realm，会话里没有 `lsp` 工具（不会留下悬空的激活工具） |
+| `lspServers` | map | `{ go: { command: gopls, extensionToLanguage: { '.go': go } } }` | **整体替换** `lsp-stdio.config.servers`，不合并。每项必须含 `command` 与非空 `extensionToLanguage`（键以 `.` 开头），`args` 可选。形状不对时在设置面报错，而不是挂一个永远回 no provider 的 provider |
+
+### 4. 测试
+
+新增 `test/lsp-realm.test.mjs`（10 条断言）：三行同组且 `isolate.lsp === true`、顶层没有
+裸 LSP 行、`lspServers` 整体替换且不动其它行、不别名调用方对象、`lsp: false` 整组关闭、
+10 种畸形 `lspServers` 全部被拒、行 id 在各自树内唯一。
+
+`node --test test/` → **76 pass / 0 fail**。
+
 ## v1.0.0
 
 **0.x 开发期结束，转入 1.0.0 稳定线。青羽从「省 token 的通用助手」定型为「高效编码的编程专家」，
