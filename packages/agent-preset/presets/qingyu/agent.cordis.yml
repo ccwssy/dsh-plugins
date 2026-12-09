@@ -513,14 +513,21 @@
     #    `service "lsp" has been registered at <Lsp>`；删掉 host 行则退回上面那条
     #    isolate 拒绝。2026-12-08 本机把这两条路都走了一遍，别再走第三遍。
     #
-    # 默认只写 `go`，理由是实测结论而不是偏好：
-    #   - `gopls` 是**单个 .exe**，裸命令名就能 spawn，跨平台行为一致
-    #   - node 系的 server 在 win32 上是 `.cmd` 包装脚本，而 provider
-    #     **不带 shell** spawn，裸名会 ENOENT。实测：`pyright-langserver` /
-    #     `typescript-language-server` 裸名 spawn 双双失败，`gopls` 成功。
+    # 默认清单写三种语言，但**每一项都只依赖本机装没装，不依赖机器路径**：
+    #   - `gopls` 裸名：Go 的单一二进制，win32 / linux 都能直接 spawn
+    #   - py / ts 走 `node` + `${npmRoot}/...`：win32 上 npm 全局装的是 `.cmd`
+    #     包装脚本，provider **不带 shell** spawn 会 EINVAL（2026-12-09 实测：
+    #     绝对路径 `.cmd` 直接 `spawn EINVAL`，裸名 `.cmd` 则 ENOENT，而裸名
+    #     `node` 正常退出 0）。所以要绕开 `.cmd` 去点 node 本体
+    #   - `${npmRoot}` 由 lib/index.js 的 `resolveLspServers` 在声明期用
+    #     `npm root -g` 解析（win32 上经 shell 调 npm.cmd），结果按进程缓存
     #
-    # py / ts 的清单因此属于**部署配置**，写法见 README "Configuration" 的
-    # `lspServers`。绝对路径出现在部署配置里是合理的：通用化约束管的是预设本身。
+    # `resolveLspServers` 同时做**可用性剔除**：command 解析不到、或入口模块
+    # 不存在的 server 会被丢掉并 warn。理由：dsh-lsp-stdio 在 load 时解析全部
+    # command，**任一失败就一个 server 都不发布**，异常直接落到整个预设挂载上。
+    # 没装 pyright 只是少一项能力，不该让会话起不来；全被剔除时整组不挂。
+    #
+    # 部署侧仍可用本插件 config 的 `lspServers` **整体覆盖**（见上，唯一通道）。
     - id: lsp-stdio
       name: '@deepseek-ai/dsh-lsp-stdio'
       config:
@@ -529,6 +536,30 @@
             command: gopls
             extensionToLanguage:
               '.go': go
+          python:
+            command: node
+            args: ['${npmRoot}/pyright/langserver.index.js', '--stdio']
+            extensionToLanguage:
+              '.py': python
+              '.pyi': python
+          typescript:
+            command: node
+            args: ['${npmRoot}/typescript-language-server/lib/cli.mjs', '--stdio']
+            extensionToLanguage:
+              '.ts': typescript
+              '.tsx': typescriptreact
+          bash:
+            command: node
+            args: ['${npmRoot}/bash-language-server/out/cli.js', 'start']
+            extensionToLanguage:
+              '.sh': shellscript
+              '.bash': shellscript
+          yaml:
+            command: node
+            args: ['${npmRoot}/yaml-language-server/bin/yaml-language-server', '--stdio']
+            extensionToLanguage:
+              '.yaml': yaml
+              '.yml': yaml
 
     # 工具行的 `timeoutMs` 由 `dsh-tool-call-timeout-policy` 执行（host 层已挂载），
     # 覆盖完整的 open/query/close 生命周期。60 秒是包默认值，不手调。

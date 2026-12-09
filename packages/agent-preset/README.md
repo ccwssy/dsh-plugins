@@ -205,11 +205,14 @@ zstd -dc ~/.dsh/sessions/<cwd-key>/session-*/session.v4.jsonl.zstd \
     instructionsMaxBytes: 65536
     # LSP 三件套整体开关；false = 不挂这个 realm（会话里没有 lsp 工具）
     lsp: true
-    # 部署侧的完整 server 清单，**整体替换**预设的 go 默认值
+    # 部署侧的完整 server 清单，**整体替换**预设值（不是合并）
+    # ${npmRoot} 在声明期用 `npm root -g` 解析；解析不到的项被丢弃而不是让挂载失败
     lspServers:
       go:         { command: gopls, extensionToLanguage: { '.go': go } }
-      python:     { command: pyright-langserver, args: ['--stdio'], extensionToLanguage: { '.py': python } }
-      typescript: { command: typescript-language-server, args: ['--stdio'], extensionToLanguage: { '.ts': typescript } }
+      python:     { command: node, args: ['${npmRoot}/pyright/langserver.index.js', '--stdio'], extensionToLanguage: { '.py': python } }
+      typescript: { command: node, args: ['${npmRoot}/typescript-language-server/lib/cli.mjs', '--stdio'], extensionToLanguage: { '.ts': typescript } }
+      bash:       { command: node, args: ['${npmRoot}/bash-language-server/out/cli.js', 'start'], extensionToLanguage: { '.sh': shellscript } }
+      yaml:       { command: node, args: ['${npmRoot}/yaml-language-server/bin/yaml-language-server', '--stdio'], extensionToLanguage: { '.yaml': yaml } }
 ```
 
 | 键 | 类型 | 默认 | 说明 |
@@ -228,7 +231,15 @@ zstd -dc ~/.dsh/sessions/<cwd-key>/session-*/session.v4.jsonl.zstd \
 | `presetInstructionFile` | string | `'qingyu/AGENTS.md'` | 专属指令文件路径，相对 `$DSH_HOME`（`~/.dsh`）；绝对路径原样使用 |
 | `presetInstructionsMaxBytes` | integer >= 1 | `65536` | 专属指令文件的字节上限，超限视为缺失并告警一次 |
 | `lsp` | boolean | `true` | 是否挂 LSP 三件套（`lsp-stack` 组）。`false` = 把该组**整行从组合里移除**（loader 对 group 行的 `disabled` 恒为 `false`，所以不能靠打标记关组），会话里没有 `lsp` 工具；不会有「工具在但永远回 no provider」的中间态 |
-| `lspServers` | map | 只有 `go`（`gopls`） | 传给 `dsh-lsp-stdio` 的完整 `servers` 清单，**整体替换**预设值（不是合并）。每项必须含 `command` 与非空的 `extensionToLanguage`（键以 `.` 开头），可选 `args` / `env`（string map）/ `shutdownTimeoutMs` · `killGraceMs`（正整数，≤ 2147483647）/ `maxMessageBytes` · `maxStderrBytes` · `maxDocumentBytes`（正整数）。这些字段 provider 会在 apply 时拒绝并**导致整个预设挂载失败**，所以在设置面就校验 |
+| `lspServers` | map | `go`（gopls）/ `python`（pyright）/ `typescript`（typescript-language-server）/ `bash`（bash-language-server）/ `yaml`（yaml-language-server） | 传给 `dsh-lsp-stdio` 的完整 `servers` 清单，**整体替换**预设值（不是合并）。每项必须含 `command` 与非空的 `extensionToLanguage`（键以 `.` 开头），可选 `args` / `env`（string map）/ `shutdownTimeoutMs` · `killGraceMs`（正整数，≤ 2147483647）/ `maxMessageBytes` · `maxStderrBytes` · `maxDocumentBytes`（正整数）。这些字段 provider 会在 apply 时拒绝并**导致整个预设挂载失败**，所以在设置面就校验 |
+| `lspServers.${npmRoot}` | 占位符 | — | `command` 与 `args` 里可写 `${npmRoot}`，声明期用 `npm root -g` 解析成该机的 npm 全局根，按进程缓存。用途只有一个：win32 上 npm 全局的 server 是 `.cmd` 包装，而 provider **不带 shell** spawn（绝对路径 `.cmd` → `EINVAL`），必须改成 `command: node` + `args: ['${npmRoot}/<pkg>/<entry>.js', '--stdio']` 绕过它 |
+
+> **部署期剔除（1.0.3）**：`resolveLspServers` 在声明前把清单筛一遍——`command`
+> 在 PATH（或绝对路径）上解析不到、或 `args[0]` 是绝对路径却不存在，该项就被丢掉并
+> `warn`，**不会**让挂载失败。理由：`dsh-lsp-stdio` 在 load 时解析全部 command，
+> 任一失败就一个 server 都不发布，异常会落到整个预设挂载上——「没装 pyright」不该等于
+> 「会话起不来」。全都解析不到时整组 LSP 不挂（等价 `lsp: false`），不留「工具在但
+> 永远回 no provider」的中间态。
 
 > **v1.0.0 修过的坑**：上表里 `foldedToolPatterns` 与 `neverFoldToolPatterns` 从 0.4.3 起
 > 就写在这里，但 `resolveConfig` **没有解析、`applyPresetOverrides` 没有写入**这两个键——
