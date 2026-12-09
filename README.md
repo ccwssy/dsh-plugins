@@ -90,6 +90,32 @@ cd packages/plugin-turn-guard && npm test     # 三个 JS 包都配了 scripts.t
 cd packages/web-submit && make test           # 该包没配 scripts.test，用 Makefile 目标
 ```
 
+## 版本与发布
+
+单仓多包 ≠ 单版本。每个包各自独立发版。
+
+| 规矩 | 要求 |
+|---|---|
+| 版本源头 | `packages/<pkg>/VERSION` 与 `package.json` 的 `version` 必须**同值**，纯 `x.y.z`（禁 `v` 前缀） |
+| tag 形态 | `<包名>@<x.y.z>`，如 `dsh-web-submit@0.8.2` |
+| **禁止** | 打裸 `v1.x.y` 仓库级 tag |
+| 历史 tag | `v1.0.1` / `v1.0.2` 保留不动，语义等同 `dsh-agent-preset-qingyu@1.0.1` / `@1.0.2` |
+
+**为什么禁止仓库级 tag**：单仓多包时它会被下游当成**每个包**的目标版本。实测后果——插件页曾把
+`dsh-guard-turn-complete 0.2.1` 与 `dsh-web-submit 0.8.1` 全部标成「可升级到 v1.0.2」（那是
+`dsh-agent-preset-qingyu` 的版本号）。按其升级会把包跳级装成错的东西，且三份包撞成同一个
+版本号，事后无法从版本号判断装的是哪一版。
+
+发版：
+
+```bash
+PKG=dsh-web-submit                       # 包名，非目录名
+DIR=$(python3 -c "import json,glob;print([f.split('/')[1] for f in glob.glob('packages/*/package.json') if json.load(open(f))['name']=='$PKG'][0])")
+V=$(cat "packages/$DIR/VERSION")
+git tag -a "$PKG@$V" -m "$PKG $V"
+git push origin "$PKG@$V"
+```
+
 ## 许可证
 
 各包均为 MIT。
