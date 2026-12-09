@@ -373,7 +373,7 @@ test('listSettled：按 settledAt 倒序，最新在前；只含已收尾', () =
     }
 });
 
-test('listSettled：明细只给结局五字段，不带审批正文', () => {
+test('listSettled：明细给结局五字段 + 归属两键，不带审批正文', () => {
     const pending = new PendingApprovals({ timeoutMs: 5000, retentionMs: 60000 });
     const record = pending.open(makeRequest({
         reason: 'escalate sandbox to danger-full-access: 需要写到会话 cwd 之外',
@@ -381,9 +381,12 @@ test('listSettled：明细只给结局五字段，不带审批正文', () => {
     try {
         pending.decide(record.id, 'rejected');
         const [first] = pending.listSettled();
-        assert.deepEqual(Object.keys(first).sort(), ['decidedBy', 'id', 'outcome', 'settledAt', 'toolName']);
+        assert.deepEqual(Object.keys(first).sort(), [
+            'callId', 'decidedBy', 'id', 'outcome', 'sessionId', 'settledAt', 'toolName',
+        ]);
         assert.equal(JSON.stringify(first).includes('escalate sandbox'), false, '明细里不许有正文');
-        assert.equal(JSON.stringify(first).includes('session'), false, '明细里不许有会话 id');
+        assert.equal('reason' in first, false, '明细里不许有审批正文');
+        assert.equal('requestedMode' in first, false, '明细里不许有申请的模式');
     } finally {
         pending.close();
     }
@@ -415,6 +418,127 @@ test('listSettled：shutdown / abort 收尾同样可读，归因不丢', () => {
         assert.equal(first.id, record.id);
         assert.equal(first.outcome, 'cancelled');
         assert.equal(first.decidedBy, 'abort');
+    } finally {
+        pending.close();
+    }
+});
+
+// ── 0.3.1：收尾侧补出归属（approval-attrib） ─────────────────────────────
+
+/** 取同一条审批的 pending 快照与 settled 明细，便于逐字比对。 */
+function pendingAndSettled(pending, request, decide) {
+    const record = pending.open(request);
+    const before = pending.listPending().find((item) => item.id === record.id);
+    decide(record);
+    const after = pending.listSettled().find((item) => item.id === record.id);
+    return { record, before, after };
+}
+
+test('attrib：批准收尾后 sessionId / callId 与 pending 时完全一致', () => {
+    const pending = new PendingApprovals({ timeoutMs: 5000, retentionMs: 60000 });
+    try {
+        const { record, before, after } = pendingAndSettled(
+            pending,
+            makeRequest({ session: { id: 'sess-allowed', log: [] }, callId: 'call-allowed' }),
+            (item) => pending.decide(item.id, 'allowed-once'),
+        );
+        assert.equal(after.id, record.id);
+        assert.equal(after.sessionId, before.sessionId);
+        assert.equal(after.callId, before.callId);
+        assert.equal(after.sessionId, 'sess-allowed');
+        assert.equal(after.callId, 'call-allowed');
+    } finally {
+        pending.close();
+    }
+});
+
+test('attrib：拒绝收尾同样带 sessionId / callId', () => {
+    const pending = new PendingApprovals({ timeoutMs: 5000, retentionMs: 60000 });
+    try {
+        const { before, after } = pendingAndSettled(
+            pending,
+            makeRequest({ session: { id: 'sess-rejected', log: [] }, callId: 'call-rejected' }),
+            (item) => pending.decide(item.id, 'rejected'),
+        );
+        assert.equal(after.outcome, 'rejected');
+        assert.equal(after.decidedBy, 'master');
+        assert.equal(after.sessionId, before.sessionId);
+        assert.equal(after.callId, before.callId);
+    } finally {
+        pending.close();
+    }
+});
+
+test('attrib：callId 缺失时字段存在且值为 null（不是空串、不是省略）', () => {
+    const pending = new PendingApprovals({ timeoutMs: 5000, retentionMs: 60000 });
+    try {
+        const { record, after } = pendingAndSettled(
+            pending,
+            makeRequest({ session: { id: 'sess-nocall', log: [] } }),
+            (item) => pending.decide(item.id, 'allowed-once'),
+        );
+        assert.equal('callId' in after, true, '字段必须存在');
+        assert.equal(after.callId, null);
+        assert.equal(pending.lookup(record.id).callId, undefined, '记录里本来就没有这个值');
+    } finally {
+        pending.close();
+    }
+});
+
+test('attrib：sessionId 缺失时字段存在且值为空串（与 describeRequest 一致）', () => {
+    const pending = new PendingApprovals({ timeoutMs: 5000, retentionMs: 60000 });
+    try {
+        // 非会话来源：request.agent 整个缺失。
+        const { before, after } = pendingAndSettled(
+            pending,
+            { toolName: 'bash', callId: 'call-nosession' },
+            (item) => pending.decide(item.id, 'rejected'),
+        );
+        assert.equal(before.sessionId, '');
+        assert.equal('sessionId' in after, true, '字段必须存在');
+        assert.equal(after.sessionId, '');
+        assert.equal(after.callId, 'call-nosession', 'callId 不受 sessionId 缺失影响');
+    } finally {
+        pending.close();
+    }
+});
+
+test('attrib：既有五字段改前改后逐字相同', () => {
+    const pending = new PendingApprovals({ timeoutMs: 5000, retentionMs: 60000 });
+    try {
+        const { record, after } = pendingAndSettled(
+            pending,
+            makeRequest({ session: { id: 'sess-five', log: [] }, callId: 'call-five' }),
+            (item) => pending.decide(item.id, 'allowed-once'),
+        );
+        const live = pending.lookup(record.id);
+        assert.deepEqual(after, {
+            id: live.id,
+            toolName: live.toolName,
+            outcome: live.outcome,
+            decidedBy: live.decidedBy,
+            settledAt: live.settledAt,
+            sessionId: live.sessionId,
+            callId: live.callId,
+        });
+        assert.equal(after.toolName, 'write');
+        assert.equal(after.decidedBy, 'master');
+    } finally {
+        pending.close();
+    }
+});
+
+test('attrib：超时收尾同样带 sessionId / callId，超时路径不许漏', async () => {
+    const pending = new PendingApprovals({ timeoutMs: 20, retentionMs: 60000 });
+    try {
+        const record = pending.open(makeRequest({ session: { id: 'sess-timeout', log: [] }, callId: 'call-timeout' }));
+        await record.promise;
+        const [first] = pending.listSettled();
+        assert.equal(first.id, record.id);
+        assert.equal(first.outcome, 'rejected');
+        assert.equal(first.decidedBy, 'timeout');
+        assert.equal(first.sessionId, 'sess-timeout');
+        assert.equal(first.callId, 'call-timeout');
     } finally {
         pending.close();
     }

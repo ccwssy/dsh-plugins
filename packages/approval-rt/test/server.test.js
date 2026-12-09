@@ -33,11 +33,17 @@ function makePending(options = {}) {
     });
 }
 
-/** 造一条待决记录（真走 `open`，id 来源与超时都按生产路径）。 */
+/**
+ * 造一条待决记录（真走 `open`，id 来源与超时都按生产路径）。
+ *
+ * `overrides.session === null` = 非会话来源（没有 `sessionId`）。
+ */
 function openOne(pending, overrides = {}) {
+    const session = overrides.session !== undefined ? overrides.session : { id: overrides.sessionId ?? 's-1', log: [] };
     return pending.open({
-        agent: { session: { id: overrides.sessionId ?? 's-1', log: [] } },
+        agent: session === null ? undefined : { session },
         toolName: overrides.toolName ?? 'write',
+        callId: overrides.callId,
     });
 }
 
@@ -174,6 +180,8 @@ test('stats() 展开带出 retained 明细，且老字段逐字不变', () => {
         outcome: 'allowed-once',
         decidedBy: 'master',
         settledAt: pending.lookup(record.id).settledAt,
+        sessionId: 's-1',
+        callId: null,
     });
     assert.equal('pending' in stats, false, 'stats 里仍不许有 pending 键');
     pending.close();
@@ -230,5 +238,54 @@ test('retained 明细不泄密：无 token、无密码、无文件正文', () =>
     for (const forbidden of ['token', 'password', 'secret', 'escalate sandbox']) {
         assert.equal(text.includes(forbidden), false, '明细里不许出现 ' + forbidden);
     }
+    pending.close();
+});
+
+// ── 0.3.1：`retained` 补出归属（approval-attrib） ────────────────────────
+
+test('attrib：retained 里 sessionId / callId 与同一 id 的 pending 快照一致', () => {
+    const pending = makePending();
+    const registry = createApprovalRegistry({ pending });
+    const record = openOne(pending, { sessionId: 'sess-attrib', callId: 'call-attrib' });
+    const before = registry.list().find((item) => item.id === record.id);
+    registry.decide({ id: record.id, outcome: 'allowed-once' });
+    const [after] = registry.stats().retained;
+    assert.equal(after.id, before.id);
+    assert.equal(after.sessionId, before.sessionId);
+    assert.equal(after.callId, before.callId);
+    assert.equal(after.sessionId, 'sess-attrib');
+    assert.equal(after.callId, 'call-attrib');
+    pending.close();
+});
+
+test('attrib：callId 缺失 → null 且字段存在；sessionId 缺失 → "" 且字段存在', () => {
+    const pending = makePending();
+    const registry = createApprovalRegistry({ pending });
+    const noCall = openOne(pending, { sessionId: 'sess-nocall' });
+    const noSession = openOne(pending, { session: null, callId: 'call-nosession' });
+    registry.decide({ id: noCall.id, outcome: 'allowed-once' });
+    registry.decide({ id: noSession.id, outcome: 'rejected' });
+    const byId = new Map(registry.stats().retained.map((item) => [item.id, item]));
+    const callEntry = byId.get(noCall.id);
+    const sessionEntry = byId.get(noSession.id);
+    assert.equal('callId' in callEntry, true, '字段必须存在');
+    assert.equal(callEntry.callId, null);
+    assert.equal(callEntry.sessionId, 'sess-nocall');
+    assert.equal('sessionId' in sessionEntry, true, '字段必须存在');
+    assert.equal(sessionEntry.sessionId, '');
+    assert.equal(sessionEntry.callId, 'call-nosession');
+    pending.close();
+});
+
+test('attrib：超时收尾经 registry 也带归属（超时路径不许漏）', async () => {
+    const pending = makePending({ timeoutMs: 40 });
+    const registry = createApprovalRegistry({ pending });
+    const record = openOne(pending, { sessionId: 'sess-timeout', callId: 'call-timeout' });
+    await record.promise;
+    const [first] = registry.stats().retained;
+    assert.equal(first.id, record.id);
+    assert.equal(first.decidedBy, 'timeout');
+    assert.equal(first.sessionId, 'sess-timeout');
+    assert.equal(first.callId, 'call-timeout');
     pending.close();
 });
