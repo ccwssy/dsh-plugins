@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-preset-qingyu",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A coding-expert dsh agent preset: one short persona that pins engineering quality, a native tool surface with no per-call wrapper, a persistent shell that keeps state across commands, and per-session paging for high-fan-out tool families. The host half registers the bundled preset into the harness agent-preset registry at activation, so nothing is hand-copied into a profile patch and nothing is written into the harness home.",
   "type": "module",
   "main": "lib/index.js",

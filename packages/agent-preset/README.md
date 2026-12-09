@@ -203,6 +203,13 @@ zstd -dc ~/.dsh/sessions/<cwd-key>/session-*/session.v4.jsonl.zstd \
     maxActiveNamespaces: 3
     instructions: true
     instructionsMaxBytes: 65536
+    # LSP 三件套整体开关；false = 不挂这个 realm（会话里没有 lsp 工具）
+    lsp: true
+    # 部署侧的完整 server 清单，**整体替换**预设的 go 默认值
+    lspServers:
+      go:         { command: gopls, extensionToLanguage: { '.go': go } }
+      python:     { command: pyright-langserver, args: ['--stdio'], extensionToLanguage: { '.py': python } }
+      typescript: { command: typescript-language-server, args: ['--stdio'], extensionToLanguage: { '.ts': typescript } }
 ```
 
 | 键 | 类型 | 默认 | 说明 |
@@ -220,6 +227,8 @@ zstd -dc ~/.dsh/sessions/<cwd-key>/session-*/session.v4.jsonl.zstd \
 | `presetInstructions` | boolean | `true` | 是否注入本预设**专属**的指令文件（`preset-instructions` 行）。`false` = 该行不声明 |
 | `presetInstructionFile` | string | `'qingyu/AGENTS.md'` | 专属指令文件路径，相对 `$DSH_HOME`（`~/.dsh`）；绝对路径原样使用 |
 | `presetInstructionsMaxBytes` | integer >= 1 | `65536` | 专属指令文件的字节上限，超限视为缺失并告警一次 |
+| `lsp` | boolean | `true` | 是否挂 LSP 三件套（`lsp-stack` 组）。`false` = 整组不声明，会话里没有 `lsp` 工具；不会有「工具在但永远回 no provider」的中间态 |
+| `lspServers` | map | 只有 `go`（`gopls`） | 传给 `dsh-lsp-stdio` 的完整 `servers` 清单，**整体替换**预设值（不是合并）。每项必须含 `command` 与非空的 `extensionToLanguage`（键以 `.` 开头），可选 `args`。形状不对时在设置面**报错**而不是挂上一个永远回 no provider 的 provider |
 
 > **v1.0.0 修过的坑**：上表里 `foldedToolPatterns` 与 `neverFoldToolPatterns` 从 0.4.3 起
 > 就写在这里，但 `resolveConfig` **没有解析、`applyPresetOverrides` 没有写入**这两个键——
@@ -413,8 +422,13 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
   一个坏条目会让**所有** provider 都不注册；而它 spawn 时**不带 shell**，
   win32 上 npm 全局装的 `.cmd` 包装脚本裸名 spawn 会 ENOENT（实测：
   `gopls` OK、`pyright-langserver` / `typescript-language-server` 双双 FAIL）。
-  所以 py / ts 清单属部署配置，在 profile patch 里按 `lsp-stdio` 行 id 覆盖，写法见
-  CHANGELOG v1.0.0 §11。**要做强判据探活**先跑 `node scripts/lsp-probe.mjs`。
+  所以 py / ts 清单属部署配置：**用插件 config 的 `lspServers` 传**，它整体替换预设的
+  go 默认值。**要做强判据探活**先跑 `node scripts/lsp-probe.mjs`。
+- **不要用 profile patch 覆盖 LSP 行**。1.0.0 的文档曾这么写，是错的：profile 层是 host
+  层，写 `- id: lsp-stdio` 不会命中预设里的同名行，只会**再挂一份**同服务的 host 行，
+  报 `service "lsp" has been registered at <Lsp>`；把 host 行删掉则退回
+  `Preset services require isolate realms: lsp`（预设树拒绝挂载，会话起不来）。
+  见 CHANGELOG v1.0.1。
 - **TypeScript 必须是 5.x**。7.x 已移除 `tsserver`（改原生实现），
   `typescript-language-server` 找不到它就会拒绝启动。
 - **持久化 shell 是有状态的**：一条命令把 shell 弄死（`exit`、前台死循环、把 PTY 关了）

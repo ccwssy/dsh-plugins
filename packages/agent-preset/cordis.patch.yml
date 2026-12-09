@@ -14,6 +14,11 @@
 #   personaPrefix - replace the bundled persona text
 #   pagedToolPatterns   - prefix globs kept off the session surface (default ['mcp__*'])
 #   maxActiveNamespaces - how many paged namespaces may be active at once (default 3)
+#   lsp                 - mount the LSP triple as one isolate.lsp realm (default true)
+#   lspServers          - deployment server map for dsh-lsp-stdio; REPLACES the
+#                         packaged go default. Config only — a profile row named
+#                         lsp-stdio does NOT override the preset row, it mounts a
+#                         second `lsp` service and breaks the preset mount.
 - insert:
     - id: qingyu
       name: 'dsh-agent-preset-qingyu'
