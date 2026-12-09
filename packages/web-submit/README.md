@@ -34,6 +34,7 @@
 | `GET` | `/x/headless/instances` | 本机所有 web-submit 实例的登记表(`{ok,registry,heartbeatMs,count,live,instances[]}`)。端口可能由系统分配、重启后变化,调用方无法预先知道,故由插件自己登记;应答项带 `this:true` 表示就是当前这个进程,已死实例以 `live:false` 保留而不是过滤 |
 | `GET` | `/x/headless/active` | 仍在本轮运行的会话(`{ok,count,active[]}`),重启前可用它确认没有任务在跑 |
 | `POST` | `/x/headless/adopt` | `{"sessionId":"session-..."}`:把已存在但没进侧栏的会话按 `cwd` 补登记到对应 workspace |
+| `POST` | `/x/headless/cancel` | `{"sessionId":"session-..."}`:中止该会话当前 turn。成功 `200 {ok:true,sessionId}`;缺 `sessionId` 回 `400 code=bad-request`;**通道层**失败回 `503`(`code=credential-unavailable` 本进程换不到 `/api` 凭据 / `code=endpoint-unavailable` 本套 dsh 没有该 RPC);宿主业务拒绝(如 `session/not-found`)回 `200 {ok:false,code,message}`。外部调用方(桥的 interrupt)因此不必自己持有 web 凭据 |
 | `POST` | `/x/headless/restart` | 交给托管方重启(换通道/换插件版本用)。**有任务在跑时 `409` 拒绝;无托管方同样 `409`**。成功 `202`,body 带 `mode`(`systemd` / `desktop`)与 `portMayChange`:Linux 走 `process.exit(75)` 触发 `Restart=on-failure`;Windows 桌面版由分离的 PowerShell 助手整壳重启,端口会变 |
 | `GET` | `/x/headless/history?sessionId=...&max=...` | 轮询器看到的**原始**记录(`{ok,sessionId,count,hasMore,maxTurn,turns[],records[]}`),每条只留 `type` / `seq` / `turn` / `step` / `reason`。`/status` 是映射后的投影,会丢掉字段;排障「turn 明明结束了但解析不出来」时用它。`max` 默认 400、上限 2000 |
 

@@ -15,6 +15,11 @@
  *   GET  /x/headless/status     ?sessionId=...  -> latest session events
  *   GET  /x/headless/events     ?sessionId=...  -> SSE live event stream
  *   GET  /x/headless/health                     -> plugin and credential state
+ *   POST /x/headless/cancel     { sessionId }   -> { ok, sessionId?, code?, message? }
+ *
+ *   `cancel` exists so an external caller (the A2A bridge's interrupt) can stop
+ *   a session without holding its own /api credential: the exchange happens
+ *   inside this process, with the cookie it already minted for itself.
  *
  * Because the session is created inside the web process itself, the Web UI
  * shows it in real time (same session store, same event stream), and
@@ -517,6 +522,86 @@ function optionalString(value) {
   return { present: true, ok: trimmed !== "", value: trimmed };
 }
 
+/**
+ * Machine-readable `code` values of `POST /x/headless/cancel`.
+ *
+ * Two of them describe the **channel** (this process cannot even ask the
+ * harness) and one describes the **caller's** request. The split is the whole
+ * point of the endpoint: the A2A bridge treats "channel down" and "the harness
+ * said no" completely differently (fail the interrupt vs. still steer), and it
+ * can only do that if the two are distinguishable without parsing prose.
+ */
+export const CODE_BAD_REQUEST = "bad-request";
+export const CODE_CREDENTIAL_UNAVAILABLE = "credential-unavailable";
+export const CODE_ENDPOINT_UNAVAILABLE = "endpoint-unavailable";
+/** Business failure the harness gave no code of its own for (e.g. a transport hiccup). */
+const CODE_CANCEL_FAILED = "cancel-failed";
+
+/**
+ * One `POST /x/headless/cancel` exchange, with its dependencies injected.
+ *
+ * `rpc` and `credentialReady` are the **same closures `apply()` already owns**
+ * — this endpoint never mints its own credential, never拼 `/api` requests by
+ * hand, and never writes a cookie or token anywhere. That is the entire reason
+ * it exists: until 0.9.0 every external caller had to hold its own `/api`
+ * credential (journalctl launch token on Linux, the signing key on Windows)
+ * just to stop a session, which is one more place for "where does the
+ * credential live, has it expired, does the signature still match" to break.
+ *
+ * Outcomes, and why each maps where it does:
+ *
+ *   - no sessionId        → 400 bad-request      (caller's mistake)
+ *   - credential not ready→ 503 credential-unavailable  (channel layer)
+ *   - no session/cancel   → 503 endpoint-unavailable    (channel layer: this
+ *                           harness predates the RPC, so retrying is pointless)
+ *   - harness refused     → 200 { ok: false, code }     (business layer: a
+ *                           finished session is not a broken channel)
+ *
+ * @param deps.rpc - the harness RPC closure from apply().
+ * @param deps.credentialReady - the credential promise factory from apply().
+ * @returns `(sessionId) => Promise<{ status, body }>`.
+ * @author 小鱼
+ */
+export function createCancelHandler(deps) {
+  const rpc = deps.rpc;
+  const credentialReady = deps.credentialReady;
+  return async function cancelOnce(rawSessionId) {
+    const sessionId = typeof rawSessionId === "string" ? rawSessionId.trim() : "";
+    if (sessionId === "") {
+      return {
+        status: 400,
+        body: { ok: false, code: CODE_BAD_REQUEST, message: "missing 'sessionId'" },
+      };
+    }
+    try {
+      // Asked before the RPC on purpose: a credential that cannot be minted has
+      // to answer as a channel failure, and swallowing it here would let rpc()
+      // report the same condition as a business error on the next line.
+      await credentialReady();
+    } catch (error) {
+      return {
+        status: 503,
+        body: {
+          ok: false,
+          code: CODE_CREDENTIAL_UNAVAILABLE,
+          message: String((error && error.message) || error),
+        },
+      };
+    }
+    try {
+      await rpc("session.cancel", { sessionId });
+      return { status: 200, body: { ok: true, sessionId } };
+    } catch (error) {
+      const code = typeof error?.code === "string" && error.code !== "" ? error.code : CODE_CANCEL_FAILED;
+      const message = String((error && error.message) || error);
+      if (code === CODE_ENDPOINT_UNAVAILABLE) {
+        return { status: 503, body: { ok: false, code, message } };
+      }
+      return { status: 200, body: { ok: false, code, message } };
+    }
+  };
+}
+
 /** Every Set-Cookie the response carries, across Node versions. */
 function readSetCookies(headers) {
   if (typeof headers.getSetCookie === "function") return headers.getSetCookie();
@@ -535,6 +620,7 @@ export async function apply(ctx, config) {
   const HISTORY = prefix + "/headless/history";
   const ADOPT = prefix + "/headless/adopt";
   const RESTART = prefix + "/headless/restart";
+  const CANCEL = prefix + "/headless/cancel";
 
   // Host version gate: dsh's loader already refuses an install outside
   // `dsh.engines.dsh`; this catches a host swapped underneath a working
@@ -666,9 +752,14 @@ export async function apply(ctx, config) {
         const miss = message.match(/missing\s+"([\w$]+)"/);
         if (miss !== null) return { param: miss[1] };
       }
-      throw new Error(
+      const failure = new Error(
         message ? message : JSON.stringify(error || body || "rpc failed"),
       );
+      // Carry the harness's own code (e.g. `session/not-found`) so a caller can
+      // tell "the session is gone" from "the channel is broken" without
+      // matching prose. Endpoints that map failures surface it verbatim.
+      if (typeof error?.code === "string" && error.code !== "") failure.code = error.code;
+      throw failure;
     }
     return { value: result.value, used };
   }
@@ -724,9 +815,14 @@ export async function apply(ctx, config) {
         return outcome.value;
       }
     }
-    throw new Error(
+    // Not a business refusal: this harness serves no such endpoint (or rejects
+    // every payload envelope we know). Retrying cannot fix it, so the code says
+    // so rather than making the caller parse the message.
+    const missing = new Error(
       "/api/" + candidates.join(" and ") + ": not found or unsupported payload envelope",
     );
+    missing.code = CODE_ENDPOINT_UNAVAILABLE;
+    throw missing;
   }
 
   /** Inclusive log cut: a value at or beyond the newest sequence returns the tail. */
@@ -846,6 +942,8 @@ export async function apply(ctx, config) {
     }
     throw new Error("session.page rejected every log cut");
   }
+
+  const cancelOnce = createCancelHandler({ rpc, credentialReady });
 
   ctx.effect(() =>
     ctx.webServer.register({
@@ -1073,6 +1171,29 @@ export async function apply(ctx, config) {
           } catch (err) {
             sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
           }
+          return;
+        }
+
+        // POST /x/headless/cancel : stop one session's active turn.
+        //
+        // Mounted on this same loopback webServer, behind the same two gates
+        // above — no extra port and no extra auth surface. External callers
+        // (the A2A bridge's interrupt) get cancellation without ever holding a
+        // `/api` credential.
+        if (req.method === "POST" && path === CANCEL) {
+          let body;
+          try {
+            body = await readBody(req, config.maxBodyBytes);
+          } catch (err) {
+            sendJson(res, 400, {
+              ok: false,
+              code: CODE_BAD_REQUEST,
+              message: String((err && err.message) || err),
+            });
+            return;
+          }
+          const outcome = await cancelOnce(body && body.sessionId);
+          sendJson(res, outcome.status, outcome.body);
           return;
         }
 
