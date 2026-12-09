@@ -10,10 +10,10 @@ DeepSeek Harness（dsh）**自研插件**的 monorepo。所有包都是 dsh 生�
 
 | 包 | 插件名 | 版本 | 定位 | 安装到 |
 |---|---|---|---|---|
-| `packages/agent-preset` | `dsh-agent-preset-qingyu`（青羽模式） | 0.4.4 | Agent 预设：极简 persona + 会话级工具呈现（`ptc` 单工具面）+ `mcp__*` 分页，为长任务与派工压静态上下文 | 任意 profile；`headless` 需额外两步（见包内 README） |
+| `packages/agent-preset` | `dsh-agent-preset-qingyu`（青羽模式） | 1.0.3 | Agent 预设：极简 persona + 会话级工具呈现（`ptc` 单工具面）+ `mcp__*` 分页，为长任务与派工压静态上下文 | 任意 profile；`headless` 需额外两步（见包内 README） |
 | `packages/plugin-turn-guard` | `dsh-guard-turn-complete`（完工守卫） | 0.2.1 | 堵假完成：turn 即将判 completed 但最后一步无 `tool call` 时注入续跑消息 | `~/.dsh/profiles/{headless,web}` |
-| `packages/web-submit` | `dsh-web-submit`（headless 派工通道） | 0.8.0 | 把 CLI 提交的任务跑进**正在运行的** dsh web 进程（`/x/headless` 九个端点 + SSE），UI 实时可见；另开一台独立 A2A 监听（默认 19912）跑 `/a2a` | `~/.dsh/profiles/web` |
-| `packages/approval-rt` | `dsh-approval-rt`（审批回传） | 0.2.0 | 无人值守会话的越界提权请求转给远程操作者回填 `allowed-once` / `rejected`，超时兜底判拒绝 | `~/.dsh/profiles/web`；**依赖 web-submit** |
+| `packages/web-submit` | `dsh-web-submit`（headless 派工通道） | 0.8.1 | 把 CLI 提交的任务跑进**正在运行的** dsh web 进程（`/x/headless` 九个端点 + SSE），UI 实时可见；另开一台独立 A2A 监听（默认 19912）跑 `/a2a` | `~/.dsh/profiles/web` |
+| `packages/approval-rt` | `dsh-approval-rt`（审批回传） | 0.3.1 | 无人值守会话的越界提权请求转给远程操作者回填 `allowed-once` / `rejected`，超时兜底判拒绝；收尾后的记录保留 `sessionId` / `callId`，可反查归属 | `~/.dsh/profiles/web`；**依赖 web-submit** |
 
 `approval-rt` 的审批面没有自己的端口，它挂在 `web-submit` 那台独立监听的
 `/approvals` 前缀下，复用同一份 Bearer token 与伪造闸。所以两者必须同装，
@@ -97,7 +97,7 @@ cd packages/web-submit && make test           # 该包没配 scripts.test，用 
 | 规矩 | 要求 |
 |---|---|
 | 版本源头 | `packages/<pkg>/VERSION` 与 `package.json` 的 `version` 必须**同值**，纯 `x.y.z`（禁 `v` 前缀） |
-| tag 形态 | `<包名>@<x.y.z>`，如 `dsh-web-submit@0.8.2` |
+| tag 形态 | `<包名>@<x.y.z>`，如 `dsh-web-submit@0.8.1` |
 | **禁止** | 打裸 `v1.x.y` 仓库级 tag |
 | 历史 tag | `v1.0.1` / `v1.0.2` 保留不动，语义等同 `dsh-agent-preset-qingyu@1.0.1` / `@1.0.2` |
 
