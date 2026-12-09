@@ -3,6 +3,49 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.9.0
+
+**新增 `POST /x/headless/cancel` —— 中止会话不再需要外部调用方持有 web 凭据。**
+
+### 为什么
+
+A2A 桥的 `mode=interrupt` 要「立刻停 + 换方向」，第一步得中止当前 turn。
+而 `session/cancel` 走 dsh web 的 `/api` 面（`Connection.admit()` 把关，需要签名
+cookie），桥在进程外只能自己想办法：Linux 读 `journalctl` 的启动行换 cookie，
+Windows 读 `.credentials.yaml` 的持久化密钥自铸 v1 cookie。于是**每多一个平台
+就多一套「密钥在哪、cookie 过期没、签名对不上」的失败模式**，而目的只是停一条会话。
+
+插件本来就活在 dsh 进程里，启动时已用 `connection.authenticatedUrl()` 换过一份
+`/api` cookie 存在内存（`credentialReady()` / `apiFetch()`，401 自动重铸）。
+桥再持有一份同样的东西没有理由。
+
+### 改法
+
+1. 新增 `POST /x/headless/cancel`，请求体 `{"sessionId":"..."}`。挂在与
+   `/x/headless/status` **同一个** host webServer 上（回环面），不新增端口、
+   不新增鉴权机制 —— 仍走既有的 Host 校验与 `rejectForeignRequest` 两道门。
+2. 内部**只复用** `rpc()` 与 `credentialReady()`：不新增凭据获取通道、不自己拼
+   `/api` 请求、不把 cookie / token 写到任何位置。
+3. 响应分两层（桥靠这个区分「通道断了」与「下游说不」）：
+
+   | 情形 | HTTP | body |
+   |---|---|---|
+   | 成功 | `200` | `{ok:true,sessionId}` |
+   | 缺 / 空 `sessionId` | `400` | `{ok:false,code:"bad-request",message}` |
+   | 本进程换不到 `/api` 凭据 | `503` | `{ok:false,code:"credential-unavailable",message}` |
+   | 本套 dsh 没有该 RPC | `503` | `{ok:false,code:"endpoint-unavailable",message}` |
+   | 宿主业务拒绝 | `200` | `{ok:false,code,message}`（如 `session/not-found`） |
+
+4. `rpc()` 失败时把宿主的 `error.code` 原样挂到 `Error.code` 上；「端点不存在 /
+   信封不接受」这类也标成 `endpoint-unavailable`。此前这些都只能靠读文案区分。
+
+### 验证
+
+`node --test` 全绿（含新增 `cancel-endpoint.test.mjs`）。新用例用假宿主跑一遍
+`apply()`、把注册出来的 prefix handler 挂到真 HTTP 服务上发真请求，因此
+`readBody` / 两道门 / `rpc` 的端点拼写协商全走真代码 —— 覆盖「函数写对了、
+分支没接进路由」这一形态。
+
 ## v0.8.1
 
 **a2a_call 改走 `message/stream` + 空闲超时 —— 长任务不再被「10 分钟硬砍」。**
