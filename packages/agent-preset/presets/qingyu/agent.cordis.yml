@@ -236,9 +236,21 @@
 # `modelDiscovery` registers `list_subagent_models` under a FIXED name inside
 # this group's scope, so exactly one row in one scope may enable it; the fork
 # row below leaves it off (same asymmetry the official roster uses).
+#
+# WHY `workflowEngine` IS ISOLATED HERE, AS A NAMED REALM: the official presets
+# put `workflow-ptc` / `tool-workflow` INSIDE this group and isolate the engine
+# with `true` (a LocalRealm). This preset keeps those two rows in their own
+# `workflow` group instead — but a `true` label here would then open a SECOND,
+# independent realm, and moving `workflow-ptc` into this group later would leave
+# `ctx.workflowEngine` unresolvable inside it. A string label is joined by every
+# entry that carries it, so the two groups stay separate while resolving ONE
+# engine (the provider lives in `workflow`; nothing in this group reads it
+# today, so isolation is inert until that changes).
 - id: delegation
   name: cordis:group
   group: true
+  isolate:
+    workflowEngine: 'workflow-engine'
   config:
     - id: tool-subagent-control
       name: '@deepseek-ai/dsh-tool-subagent-control'
@@ -534,12 +546,16 @@
 # `workflowEngine` 必须 isolate：`dsh-workflow-ptc` 是 Cordis 服务，realm 外的
 # provider 会发布到 root store，preset registry 直接拒绝挂载。
 #
+# 这里的 label 与上面 `delegation` 组**共用一个名字**，不是 `true`：两个组各开一个
+# LocalRealm 的话，将来把 `workflow-ptc` 挪进 `delegation` 会得到两个互不可见的
+# realm，`ctx.workflowEngine` 直接断。同 label = 同一个 realm，组怎么拆都能解析。
+#
 # 3 / 64 取自本机 desktop profile 既有配置（12 核 32GB），不是猜的。
 - id: workflow
   name: cordis:group
   group: true
   isolate:
-    workflowEngine: true
+    workflowEngine: 'workflow-engine'
   config:
     - id: workflow-ptc
       name: '@deepseek-ai/dsh-workflow-ptc'
