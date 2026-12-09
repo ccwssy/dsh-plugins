@@ -28,8 +28,9 @@
  * session at assembly time.
  */
 
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { execSync } from 'node:child_process'
+import { accessSync, constants, existsSync, readFileSync } from 'node:fs'
+import { delimiter, dirname, extname, isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { CompositionError, parseComposition, parsePresetMetadata } from './yaml.mjs'
 
@@ -335,6 +336,134 @@ function lspServersOption(value, field) {
   return copy
 }
 
+/** Placeholder a packaged server definition uses for the machine's npm global root. */
+const NPM_ROOT_PLACEHOLDER = '${npmRoot}'
+
+/** Budget for the one `npm root -g` call this process ever makes. */
+const NPM_ROOT_TIMEOUT_MS = 20_000
+
+/** Cached npm global root: the string, or `null` once an answer failed. */
+let npmRootMemo
+
+/**
+ * Resolve the npm global root at most once per process.
+ *
+ * The packaged server list has to spawn on every deployment, so it cannot carry
+ * an absolute path — yet `node` needs one to find a globally installed server's
+ * entry module. Asking npm at run time keeps the package deployment-free, the
+ * same way `scripts/lsp-probe.mjs` resolves tsserver.
+ * @returns the absolute global root, or undefined when npm cannot answer.
+ */
+function npmGlobalRoot() {
+  if (npmRootMemo !== undefined) return npmRootMemo === null ? undefined : npmRootMemo
+  let answer = null
+  try {
+    // Shell-quoted on purpose: win32 resolves `npm` to an npm.cmd shim, which
+    // `spawn` refuses with EINVAL, and the command is a constant — no caller
+    // input reaches it.
+    const output = execSync('npm root -g', {
+      encoding: 'utf8',
+      timeout: NPM_ROOT_TIMEOUT_MS,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    }).trim()
+    if (output !== '') answer = output
+  } catch {
+    // npm absent or timed out: callers drop the servers that need the root
+    // rather than failing the whole declaration.
+  }
+  npmRootMemo = answer
+  return answer === null ? undefined : answer
+}
+
+/** Whether a path is a file this process may execute. */
+function isExecutable(candidate) {
+  try {
+    accessSync(candidate, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Resolve a command the way `subprocess-local` does: an absolute path as-is,
+ * otherwise PATH × PATHEXT on win32.
+ * @param command - the configured command.
+ * @returns the resolved absolute path, or undefined when nothing matches.
+ */
+function resolveOnPath(command) {
+  if (isAbsolute(command)) return isExecutable(command) ? command : undefined
+  const path = process.env.PATH ?? ''
+  const extensions =
+    process.platform === 'win32' && extname(command) === ''
+      ? (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')
+      : ['']
+  for (const directory of path.split(delimiter)) {
+    if (directory === '') continue
+    for (const extension of extensions) {
+      const candidate = join(directory, command + extension)
+      if (isExecutable(candidate)) return candidate
+    }
+  }
+  return undefined
+}
+
+/**
+ * Turn the configured server table into the one this deployment can actually
+ * run, dropping entries whose command or entry module is missing.
+ *
+ * WHY DROP INSTEAD OF THROW: `dsh-lsp-stdio` resolves every command at load and
+ * publishes NO server when one fails, and the throw lands on the preset mount.
+ * A language nobody installed is a missing feature, not a broken deployment —
+ * the same reasoning that keeps this row out of a hard `inject`.
+ * @param servers - the validated `lspServers` map.
+ * @param options - injection seam for the one npm lookup and for tests.
+ * @returns the surviving server map, with placeholders substituted.
+ */
+export function resolveLspServers(servers, options = {}) {
+  const canExecute = options.canExecute ?? (command => resolveOnPath(command) !== undefined)
+  const fileExists = options.fileExists ?? (candidate => existsSync(candidate))
+  const warn = options.warn ?? (() => {})
+  let npmRoot = options.npmRoot
+  let npmRootRead = options.npmRoot !== undefined
+
+  const substitute = text => {
+    if (typeof text !== 'string' || !text.includes(NPM_ROOT_PLACEHOLDER)) return text
+    if (!npmRootRead) {
+      npmRoot = npmGlobalRoot()
+      npmRootRead = true
+    }
+    if (npmRoot === undefined || npmRoot === null) return undefined
+    return text.split(NPM_ROOT_PLACEHOLDER).join(npmRoot)
+  }
+
+  const kept = {}
+  for (const [id, definition] of Object.entries(servers)) {
+    const command = substitute(definition.command)
+    if (command === undefined) {
+      warn(`lsp server "${id}" needs ${NPM_ROOT_PLACEHOLDER} and \`npm root -g\` did not answer; dropped`)
+      continue
+    }
+    const args = definition.args === undefined ? undefined : definition.args.map(substitute)
+    if (args !== undefined && args.some(argument => argument === undefined)) {
+      warn(`lsp server "${id}" has an argument that needs ${NPM_ROOT_PLACEHOLDER} and \`npm root -g\` did not answer; dropped`)
+      continue
+    }
+    if (!canExecute(command)) {
+      warn(`lsp server "${id}" is not runnable on this deployment (${JSON.stringify(command)}); dropped`)
+      continue
+    }
+    const entry = args?.[0]
+    if (entry !== undefined && isAbsolute(entry) && !fileExists(entry)) {
+      warn(`lsp server "${id}" entry module is missing (${JSON.stringify(entry)}); dropped`)
+      continue
+    }
+    kept[id] = args === undefined ? { ...definition, command } : { ...definition, command, args }
+  }
+  return kept
+}
+
 /**
  * Read one activation field. The Host validates a profile config and hands
  * volatile fields over as references, so a read goes through `get()`.
@@ -596,6 +725,17 @@ export function apply(ctx, config) {
       if (closed || target !== generation) return
       await undeclare()
       const values = resolveConfig(config)
+      if (values.lspServers !== undefined) {
+        // A server whose command or entry module is missing must not reach the
+        // provider: it resolves every command at load and publishes NOTHING on
+        // the first failure, which would take the preset mount down with it.
+        const usable = resolveLspServers(values.lspServers, { warn })
+        if (Object.keys(usable).length === 0) {
+          warn('no configured LSP server resolves on this deployment; the lsp realm is not mounted')
+          values.lsp = false
+        }
+        values.lspServers = usable
+      }
       if (!values.enabled) {
         registryMissing = false
         return

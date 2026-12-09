@@ -2,6 +2,71 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.0.3
+
+**LSP 从「只 go」扩到 py / ts / bash / yaml，且一份配置跨平台：`${npmRoot}` 占位符 + 部署期剔除。**
+
+### 1. 默认清单从一项变五项
+
+`presets/qingyu/agent.cordis.yml` 的 `servers` 现在是 `go` / `python` / `typescript` /
+`bash` / `yaml`。除 `go`（Go 的单一二进制，裸名两端都能 spawn）外，其余四项不写裸命令名，写
+`command: node` + `args: ['${npmRoot}/<pkg>/<entry>.js', ...]`：
+
+| 语言 | 入口 | 参数 |
+|---|---|---|
+| python | `pyright/langserver.index.js` | `--stdio` |
+| typescript | `typescript-language-server/lib/cli.mjs` | `--stdio` |
+| bash | `bash-language-server/out/cli.js` | `start` |
+| yaml | `yaml-language-server/bin/yaml-language-server` | `--stdio` |
+
+bash / yaml 依赖各自 npm 全局包装没装就**不参与**（被部署期剔除，见 §3），不会影响会话。
+
+原因是**实测**，不是偏好（2026-12-09 / PC106 / Node v26.13.1）：
+
+| 形态 | 结果 |
+|---|---|
+| `pyright-langserver`（裸名，PATH 上是 `.cmd`） | `spawn ENOENT` |
+| `I:\...\pyright-langserver.cmd`（绝对路径） | `spawn EINVAL` |
+| `node`（裸名）+ 入口 js | 正常退出 0 |
+
+`dsh-subprocess-local` 的 spawn 不带 shell（`spawn.ts` 里没有任何 `cmd.exe`/`shell` 处理），
+所以 win32 上任何 `.cmd` 包装都点不着。注意 `resolveExecutable` 在 win32 会按 PATHEXT 把裸名
+解析成 `.cmd` 绝对路径——**load 阶段不报错，首次查询才炸**，这一层最难发现。
+
+### 2. `${npmRoot}` 占位符
+
+`command` 与 `args` 里可写 `${npmRoot}`，声明期用 `npm root -g` 解析（win32 经 shell 调
+npm.cmd，命令是常量，无调用方输入），结果按进程缓存。这样预设本身仍然**不含任何绝对路径**，
+而 win32 与 linux 用同一份清单——差别只在 npm 全局根的取值。
+
+### 3. 部署期剔除：没装的 server 不该炸挂载
+
+新增 `resolveLspServers()`，在 `declare()` 里、注册前筛一遍：`command` 解析不到，或 `args[0]`
+是绝对路径但文件不存在，就丢掉该项并 `warn`。
+
+理由是量级问题：`dsh-lsp-stdio` 在 load 时解析**全部** command，**任一失败就一个 server 都不发布**，
+异常落到整个预设挂载上——「没装 pyright」会变成「会话起不来」。全都解析不到时整组 LSP 不挂
+（等价 `lsp: false`），不留「工具在但永远回 no provider」的中间态。
+
+### 4. 测试
+
+`node --test test/` → **87 pass / 0 fail**（v1.0.2 是 81）。
+
+- `test/lsp-realm.test.mjs` 的默认清单断言更新为三项
+- 新增 `test/lsp-servers.test.mjs`：占位符未解析只丢依赖它的那项、占位符在 command 与 args
+  都被替换、command 不可解析被丢、入口模块缺失被丢、相对首参不当入口、存活项不别名调用方数组
+
+### 5. 部署侧探活
+
+`node scripts/lsp-probe.mjs`（本仓现成的强判据）在 PC106 实测：
+
+```
+PASS  py  pyright-langserver         goToDefinition -> 第 15 行
+PASS  ts  typescript-language-server goToDefinition -> 第 9 行
+PASS  go  gopls                      goToDefinition -> 第 14 行
+3/3 通过
+```
+
 ## v1.0.2
 
 **处理 v1.0.1 §5 记录的遗留：`workflowEngine` 改用共享命名 realm。**

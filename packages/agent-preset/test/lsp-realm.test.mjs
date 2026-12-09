@@ -126,10 +126,32 @@ test('lsp: false drops the realm row instead of flagging it', () => {
 test('the realm is enabled by default', () => {
   const rows = applyPresetOverrides(composition, resolveConfig({}))
   assert.equal(rowById(rows, 'lsp-stack').disabled, undefined)
-  assert.deepEqual(
-    rowById(rowById(rows, 'lsp-stack').config, 'lsp-stdio').config.servers,
-    { go: { command: 'gopls', extensionToLanguage: { '.go': 'go' } } },
-  )
+  assert.deepEqual(rowById(rowById(rows, 'lsp-stack').config, 'lsp-stdio').config.servers, {
+    go: { command: 'gopls', extensionToLanguage: { '.go': 'go' } },
+    // py / ts go through `node` and the `${npmRoot}` placeholder rather than a
+    // `.cmd` shim: `dsh-lsp-stdio` spawns without a shell, and win32 rejects a
+    // `.cmd` with EINVAL. The placeholder is resolved at declaration time.
+    python: {
+      command: 'node',
+      args: ['${npmRoot}/pyright/langserver.index.js', '--stdio'],
+      extensionToLanguage: { '.py': 'python', '.pyi': 'python' },
+    },
+    typescript: {
+      command: 'node',
+      args: ['${npmRoot}/typescript-language-server/lib/cli.mjs', '--stdio'],
+      extensionToLanguage: { '.ts': 'typescript', '.tsx': 'typescriptreact' },
+    },
+    bash: {
+      command: 'node',
+      args: ['${npmRoot}/bash-language-server/out/cli.js', 'start'],
+      extensionToLanguage: { '.sh': 'shellscript', '.bash': 'shellscript' },
+    },
+    yaml: {
+      command: 'node',
+      args: ['${npmRoot}/yaml-language-server/bin/yaml-language-server', '--stdio'],
+      extensionToLanguage: { '.yaml': 'yaml', '.yml': 'yaml' },
+    },
+  })
 })
 
 test('a malformed lspServers value is rejected instead of mounting a dead provider', () => {
