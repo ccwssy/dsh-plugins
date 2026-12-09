@@ -48,13 +48,33 @@ npm.cmd，命令是常量，无调用方输入），结果按进程缓存。这�
 异常落到整个预设挂载上——「没装 pyright」会变成「会话起不来」。全都解析不到时整组 LSP 不挂
 （等价 `lsp: false`），不留「工具在但永远回 no provider」的中间态。
 
+#### 3.1 fix：预设自带清单也必须走这个剔除
+
+`applyPresetOverrides` 原先在 `values.lspServers === undefined` 时**直接 return 预设原行**，而
+`resolveLspServers` 只在有覆盖时才被调用。于是最常见的部署形态（不写 `lspServers`）拿到的是
+**未解析的字面量** `"${npmRoot}/pyright/langserver.index.js"`。
+
+这类失败**按构造就是静默的**：provider 只解析 `command`（`node`，找得到），从不去看 `args[0]`，
+既不会报错也不会触发剔除，只在第一次 `.py`/`.ts` 查询时冒 `Cannot find module`。它比 `.cmd`
+那版更隐蔽 —— 连 `dropped` 都不会打。
+
+⇒ 预设自带清单现在在同一处解析与剔除，`warn` 也接到 `apply()` 的 logger 上。
+
+**钉住它的测试**（`test/lsp-packaged.test.mjs`，新增）：把上面那行改回 `return row`，三条立刻变红
+（`without an override the packaged placeholders are still resolved` /
+`without an override a missing entry module is still dropped` /
+`the realm is enabled by default`）。`test/lsp-realm.test.mjs` 里原来那条断言期望的是**未解析**的
+字面量，等于把 bug 写成了预期行为，本次一并改正。
+
 ### 4. 测试
 
-`node --test test/` → **87 pass / 0 fail**（v1.0.2 是 81）。
+`node --test test/` → **91 pass / 0 fail**（v1.0.2 是 81）。
 
-- `test/lsp-realm.test.mjs` 的默认清单断言更新为三项
+- `test/lsp-realm.test.mjs` 的默认清单断言更新为五项，且断言的是**已替换**的绝对入口
 - 新增 `test/lsp-servers.test.mjs`：占位符未解析只丢依赖它的那项、占位符在 command 与 args
   都被替换、command 不可解析被丢、入口模块缺失被丢、相对首参不当入口、存活项不别名调用方数组
+- 新增 `test/lsp-packaged.test.mjs`：**不写覆盖时**预设自带清单同样解析占位符、同样剔除缺失项
+  （并 `warn`）、覆盖仍是替换而非合并、`lsp: false` 仍然整组移除
 
 ### 5. 部署侧探活
 
