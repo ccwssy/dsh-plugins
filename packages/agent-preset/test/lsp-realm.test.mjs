@@ -124,31 +124,41 @@ test('lsp: false drops the realm row instead of flagging it', () => {
 })
 
 test('the realm is enabled by default', () => {
-  const rows = applyPresetOverrides(composition, resolveConfig({}))
+  // Every server is treated as installed here so the assertion is about the
+  // SHAPE that reaches the provider, not this machine's toolchain. The packaged
+  // `${npmRoot}` placeholders must already be substituted by the time the row is
+  // handed over — a literal one is a runtime ENOENT on the first `.py` query.
+  const rows = applyPresetOverrides(composition, resolveConfig({}), {
+    npmRoot: '/npm/root',
+    canExecute: () => true,
+    fileExists: () => true,
+    warn: () => {},
+  })
   assert.equal(rowById(rows, 'lsp-stack').disabled, undefined)
   assert.deepEqual(rowById(rowById(rows, 'lsp-stack').config, 'lsp-stdio').config.servers, {
     go: { command: 'gopls', extensionToLanguage: { '.go': 'go' } },
-    // py / ts go through `node` and the `${npmRoot}` placeholder rather than a
+    // py / ts go through `node` and an absolute entry module rather than a
     // `.cmd` shim: `dsh-lsp-stdio` spawns without a shell, and win32 rejects a
-    // `.cmd` with EINVAL. The placeholder is resolved at declaration time.
+    // `.cmd` with EINVAL. `command` is PATH-resolved; `args[0]` is not, which is
+    // why the placeholder must be substituted before the provider sees it.
     python: {
       command: 'node',
-      args: ['${npmRoot}/pyright/langserver.index.js', '--stdio'],
+      args: ['/npm/root/pyright/langserver.index.js', '--stdio'],
       extensionToLanguage: { '.py': 'python', '.pyi': 'python' },
     },
     typescript: {
       command: 'node',
-      args: ['${npmRoot}/typescript-language-server/lib/cli.mjs', '--stdio'],
+      args: ['/npm/root/typescript-language-server/lib/cli.mjs', '--stdio'],
       extensionToLanguage: { '.ts': 'typescript', '.tsx': 'typescriptreact' },
     },
     bash: {
       command: 'node',
-      args: ['${npmRoot}/bash-language-server/out/cli.js', 'start'],
+      args: ['/npm/root/bash-language-server/out/cli.js', 'start'],
       extensionToLanguage: { '.sh': 'shellscript', '.bash': 'shellscript' },
     },
     yaml: {
       command: 'node',
-      args: ['${npmRoot}/yaml-language-server/bin/yaml-language-server', '--stdio'],
+      args: ['/npm/root/yaml-language-server/bin/yaml-language-server', '--stdio'],
       extensionToLanguage: { '.yaml': 'yaml', '.yml': 'yaml' },
     },
   })

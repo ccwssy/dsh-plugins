@@ -644,12 +644,34 @@ export function applyPresetOverrides(rows, values, options = {}) {
       }
     }
     if (row.id === LSP_ROW_ID) {
-      if (values.lspServers === undefined) return row
       // A deployment's list REPLACES the packaged one — the same contract
       // `pagedToolPatterns` follows. The packaged `go` entry is a floor that
       // spawns everywhere; merging machine-specific entries into it would make
       // "what does this deployment actually run" unreadable from either side.
+      //
+      // ⚠️ The packaged list ALSO carries `${npmRoot}` placeholders, and this is
+      // the branch that most deployments take (no `lspServers` override). It
+      // must therefore resolve them itself: `apply()` only calls
+      // `resolveLspServers` when an override exists, so returning the packaged
+      // servers untouched would hand `dsh-lsp-stdio` a literal `${npmRoot}/...`
+      // argument. That class of failure is silent by construction — the provider
+      // resolves `command` (`node`) fine, never inspects `args[0]`, and the
+      // ENOENT only appears on the first `.py`/`.ts` query. Resolving here also
+      // keeps the drop-on-missing-entry semantics for a machine that installed
+      // no pyright, which is the whole point of the filter.
       const children = Array.isArray(row.config) ? row.config : []
+      const packaged = children.find(child => child.id === LSP_PROVIDER_ROW_ID)
+      if (values.lspServers === undefined) {
+        if (packaged === undefined) return row
+        const servers = resolveLspServers(packaged.config?.servers ?? {}, options)
+        return {
+          ...row,
+          config: children.map(child => {
+            if (child.id !== LSP_PROVIDER_ROW_ID) return child
+            return { ...child, config: { ...child.config, servers } }
+          }),
+        }
+      }
       const servers = structuredClone(values.lspServers)
       return {
         ...row,
@@ -725,6 +747,10 @@ export function apply(ctx, config) {
       if (closed || target !== generation) return
       await undeclare()
       const values = resolveConfig(config)
+      // Warn sink available to the override pass: the packaged server list goes
+      // through the same filter as an override, so a machine missing pyright
+      // must log the drop once, not silently lose a language.
+      const lspWarn = message => warn(message)
       if (values.lspServers !== undefined) {
         // A server whose command or entry module is missing must not reach the
         // provider: it resolves every command at load and publishes NOTHING on
@@ -751,7 +777,7 @@ export function apply(ctx, config) {
         const hostComposes = hostComposesInstructions(ctx)
         release = await registry.register({
           ...definition,
-          plugins: applyPresetOverrides(definition.plugins, values, { hostComposesInstructions: hostComposes }),
+          plugins: applyPresetOverrides(definition.plugins, values, { hostComposesInstructions: hostComposes, warn: lspWarn }),
         })
         registryMissing = false
         ctx.logger?.info?.(`dsh-agent-preset-${PRESET_ID}: preset "${PRESET_ID}" declared`)
