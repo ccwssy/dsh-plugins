@@ -22,6 +22,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 
 import { applyPresetOverrides, resolveConfig } from '../lib/index.js'
+import { narrowSections } from '../presets/qingyu/prompt.mjs'
 import { parseComposition } from '../lib/yaml.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -103,9 +104,23 @@ test('a deployment list does not alias the caller object', () => {
   assert.deepEqual(provider.config.servers.go.extensionToLanguage, { '.go': 'go' })
 })
 
-test('lsp: false disables the whole realm', () => {
+test('lsp: false drops the realm row instead of flagging it', () => {
+  // A group row's `disabled` flag is ignored by the loader
+  // (`if (this.options.group) return false`), so the option must REMOVE the row.
+  // Asserting `disabled === true` here is exactly the silent no-op this suite
+  // exists to prevent.
   const rows = applyPresetOverrides(composition, resolveConfig({ lsp: false }))
-  assert.equal(rowById(rows, 'lsp-stack').disabled, true)
+  assert.equal(rows.some(row => row.id === 'lsp-stack'), false)
+  assert.equal(rows.length, composition.length - 1)
+  assert.deepEqual(
+    rows.map(row => row.id),
+    composition.filter(row => row.id !== 'lsp-stack').map(row => row.id),
+  )
+  // The tool row must go with the realm: a mounted `tool-lsp` without a provider
+  // would answer "no provider for this file" on every call.
+  const flat = flatten(rows).map(row => row.id)
+  assert.equal(flat.includes('tool-lsp'), false)
+  assert.equal(flat.includes('lsp-stdio'), false)
 })
 
 test('the realm is enabled by default', () => {
@@ -118,8 +133,9 @@ test('the realm is enabled by default', () => {
 })
 
 test('a malformed lspServers value is rejected instead of mounting a dead provider', () => {
-  // One bad entry makes the provider register NO server at all, so the config is
-  // validated where the settings surface can report it.
+  // One bad entry makes the provider register NO server at all, and its timer /
+  // byte-budget fields throw at apply time — which fails the preset MOUNT. Both
+  // classes are validated where the settings surface can report them.
   const invalid = [
     [],
     {},
@@ -131,10 +147,39 @@ test('a malformed lspServers value is rejected instead of mounting a dead provid
     { go: { command: 'gopls', extensionToLanguage: { go: 'go' } } },
     { go: { command: 'gopls', extensionToLanguage: { '.go': '' } } },
     { go: { command: 'gopls', args: '--stdio', extensionToLanguage: { '.go': 'go' } } },
+    // The provider's own apply-time rejections, caught here instead.
+    { go: { command: 'gopls', extensionToLanguage: { '.go': 'go' }, env: ['PATH'] } },
+    { go: { command: 'gopls', extensionToLanguage: { '.go': 'go' }, env: { PATH: 1 } } },
+    { go: { command: 'gopls', extensionToLanguage: { '.go': 'go' }, shutdownTimeoutMs: 0 } },
+    { go: { command: 'gopls', extensionToLanguage: { '.go': 'go' }, shutdownTimeoutMs: 1.5 } },
+    { go: { command: 'gopls', extensionToLanguage: { '.go': 'go' }, killGraceMs: 2147483648 } },
+    { go: { command: 'gopls', extensionToLanguage: { '.go': 'go' }, maxMessageBytes: -1 } },
+    { go: { command: 'gopls', extensionToLanguage: { '.go': 'go' }, maxStderrBytes: '1024' } },
   ]
   for (const lspServers of invalid) {
     assert.throws(() => resolveConfig({ lspServers }), TypeError, `expected a throw for ${JSON.stringify(lspServers)}`)
   }
+})
+
+test('virtual-console fields and env survive the copy intact', () => {
+  const values = resolveConfig({
+    lspServers: {
+      go: {
+        command: 'gopls',
+        env: { GOGC: '50' },
+        extensionToLanguage: { '.go': 'go' },
+        shutdownTimeoutMs: 5000,
+        killGraceMs: 2000,
+        maxMessageBytes: 16000000,
+        maxStderrBytes: 1000000,
+        maxDocumentBytes: 4000000,
+      },
+    },
+  })
+  const provider = rowById(rowById(applyPresetOverrides(composition, values), 'lsp-stack').config, 'lsp-stdio')
+  assert.deepEqual(provider.config.servers.go.env, { GOGC: '50' })
+  assert.equal(provider.config.servers.go.shutdownTimeoutMs, 5000)
+  assert.equal(provider.config.servers.go.maxDocumentBytes, 4000000)
 })
 
 test('every packaged row id stays unique within its own tree', () => {
@@ -142,4 +187,20 @@ test('every packaged row id stays unique within its own tree', () => {
   // the target of a settings write.
   const ids = flatten(composition).map(row => row.id).filter(id => id !== undefined)
   assert.deepEqual(ids, [...new Set(ids)])
+})
+
+test('the LSP guidance section survives the prompt filter', () => {
+  // `prompt.mjs` filters on an ALLOWLIST: a section the preset does not name is
+  // dropped. `tool:lsp` was missing, so the tool's usage paragraph never reached
+  // the model even though CHANGELOG v1.0.0 promised it did.
+  const assembled = {
+    sections: [
+      { name: 'deployment:persona-prefix', text: 'persona' },
+      { name: 'tool:lsp', text: 'use lsp for exact navigation' },
+      { name: 'tool:unrelated', text: 'drop me' },
+    ],
+    tools: [],
+  }
+  const sections = narrowSections(assembled, undefined, { keepPlanPolicy: true, includeWorkspaceLine: false })
+  assert.deepEqual(sections.map(section => section.name), ['deployment:persona-prefix', 'tool:lsp'])
 })

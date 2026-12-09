@@ -53,16 +53,30 @@ provider，会静默降级为「no provider for this file」——不报错，�
 
 | 键 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `lsp` | boolean | `true` | 整组开关。`false` = 不声明 realm，会话里没有 `lsp` 工具（不会留下悬空的激活工具） |
-| `lspServers` | map | `{ go: { command: gopls, extensionToLanguage: { '.go': go } } }` | **整体替换** `lsp-stdio.config.servers`，不合并。每项必须含 `command` 与非空 `extensionToLanguage`（键以 `.` 开头），`args` 可选。形状不对时在设置面报错，而不是挂一个永远回 no provider 的 provider |
+| `lsp` | boolean | `true` | 整组开关。`false` = 把 `lsp-stack` 这一行**从组合里移除**（group 的 `disabled` 被 loader 忽略，见 §5），会话里没有 `lsp` 工具（也不会留下悬空的激活工具） |
+| `lspServers` | map | `{ go: { command: gopls, extensionToLanguage: { '.go': go } } }` | **整体替换** `lsp-stdio.config.servers`，不合并。每项必须含 `command` 与非空 `extensionToLanguage`（键以 `.` 开头），可选 `args` / `env` / 三个计时与三个字节预算字段（这些 provider 会在 apply 时拒，见 §5）。形状不对时在设置面报错，而不是让整个预设挂载失败 |
 
 ### 4. 测试
 
-新增 `test/lsp-realm.test.mjs`（10 条断言）：三行同组且 `isolate.lsp === true`、顶层没有
-裸 LSP 行、`lspServers` 整体替换且不动其它行、不别名调用方对象、`lsp: false` 整组关闭、
-10 种畸形 `lspServers` 全部被拒、行 id 在各自树内唯一。
+新增 `test/lsp-realm.test.mjs`：三行同组且 `isolate.lsp === true`、顶层没有裸 LSP 行、
+`lspServers` 整体替换且不动其它行、不别名调用方对象、`lsp: false` 整行移除、
+17 种畸形 `lspServers` 全部被拒、`tool:lsp` 段落穿过 prompt 白名单、行 id 在各自树内唯一。
 
-`node --test test/` → **76 pass / 0 fail**。
+测试 76 → **78 pass**。
+
+### 5. 复核补充（喵 review 后）
+
+三处「代码改了但实际不生效」的地方补掉：
+
+| 问题 | 事实 | 修法 |
+|---|---|---|
+| `lsp: false` 静默无效 | `cordis-plugin-loader` 的 `entry.disabled` 对 group 行恒 `false`（`if (this.options.group) return false`），打标记不会关掉任何子行；`group: false` 又会让子行 fiber 为 nil、`auditRows` 报 never started，整棵预设照样挂不上——等于换回本次要修的症状 | `applyPresetOverrides` 改为**从 rows 里 filter 掉** `lsp-stack` 行；测试断言该 id 不再存在，而不是 `disabled === true` |
+| `lspServers` 校验有缺口 | provider 在 apply 时对 `shutdownTimeoutMs` / `killGraceMs`（`assertTimer`，≤ 2147483647）和 `maxMessageBytes` / `maxStderrBytes` / `maxDocumentBytes`（`assertPositiveInteger`）会 throw，`env` 不是 string map 也会被 schema 拒 → 全部落到**预设挂载失败**，比「LSP 不可用」严重一个量级 | 这些字段与 `env` 一并纳入 `lspServersOption`，`env` 同样深拷贝 |
+| `tool:lsp` 段落被 prompt 过滤器丢掉 | `prompt.mjs` 是 allowlist（persona / `plan:policy` / PTC 两段），而 `dsh-tool-lsp` 注册的段落名是 `tool:lsp`——v1.0.0 声称的「自带英文指引段落」从未进过系统提示，模型只看到工具 description | `LSP_SECTION_NAME = 'tool:lsp'` 无条件加入 keep 列表；`lsp: false` 时该段落根本不存在，加了无副作用 |
+
+`node --test test/` → **78 pass / 0 fail**（新增「移除行」「数值字段 / env 校验」「prompt 段落保留」三组断言）。
+
+遗留（未改，记录在案）：`delegation` 组没有 `isolate`，而官方 `ptc.patch.yml` 给它写了 `isolate: { workflowEngine: true }`。当前 `workflow-ptc` 在独立的 `workflow` 组里，不冲突；将来若把 `workflow-ptc` 移进 `delegation`，两处 `true` 会各建一个 LocalRealm，`ctx.workflowEngine` 就断了。
 
 ## v1.0.0
 
