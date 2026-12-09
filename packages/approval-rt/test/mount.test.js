@@ -153,9 +153,9 @@ test('mountOn 给测试/诊断用：挂上就是能用的 registry', async () =>
     pending.close();
 });
 
-test('createApprovalRegistry 的形状与宿主约定一致（三个方法，别的一概不暴露）', () => {
+test('createApprovalRegistry 的形状与宿主约定一致（别的方法一概不暴露）', () => {
     const pending = new PendingApprovals({ timeoutMs: 5000, retentionMs: 60000, logger: quiet });
     const registry = createApprovalRegistry({ pending });
-    assert.deepEqual(Object.keys(registry).sort(), ['decide', 'list', 'stats']);
+    assert.deepEqual(Object.keys(registry).sort(), ['decide', 'list', 'settled', 'stats']);
     pending.close();
 });

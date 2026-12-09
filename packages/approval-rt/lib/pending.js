@@ -295,6 +295,35 @@ export class PendingApprovals {
     }
 
     /**
+     * 已收尾明细的快照，按 `settledAt` 倒序（最新在前）。
+     *
+     * 为什么要有这个：`outcome` 契约不能动（内核只认 `allowed-once` /
+     * `rejected`），超时与主控回填在 `outcome` 上无法区分，**来源只在
+     * `decidedBy` 里**。没有这份明细，`decidedBy` 就永远出不了进程。
+     *
+     * 字段刻意只给「结局」这五个：`reason` / `sessionId` 之类的请求快照
+     * 留着不出这个门 —— 消费方要的是归因，不是审批正文。
+     *
+     * 保留期与 {@link stats} 的 `retainedCount` 同源：同一个 `#prune()`，
+     * 过 `retentionMs` 一起消失，不额外延长。
+     */
+    listSettled() {
+        this.#prune();
+        const out = [];
+        for (const record of this.records.values()) {
+            if (record.state !== 'settled') continue;
+            out.push({
+                id: record.id,
+                toolName: record.toolName,
+                outcome: record.outcome,
+                decidedBy: record.decidedBy,
+                settledAt: record.settledAt,
+            });
+        }
+        return out.sort((left, right) => right.settledAt - left.settledAt);
+    }
+
+    /**
      * 建表统计，供健康检查用。
      *
      * 字段名刻意不叫 `pending`：`GET /approvals` 的应答体里 `pending` 是

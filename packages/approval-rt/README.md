@@ -25,6 +25,27 @@
 关键判据：`unavailable` **不算决定**。无头进程里下游立刻返回 unavailable
 （没有 UI 应答者），把它当结果就轮不到操作者开口了。
 
+## 0.3.0：已收尾的结局可读
+
+`authority=timeout` 这个归因一直在内部（`settle(id, 'rejected', 'timeout')`），
+但 0.2.0 的对外面只有 `list()`（待决）、`stats()`（计数）、`decide()`（回填）
+—— 一条审批超时收尾后，消费方只看得到 `pendingCount 1→0`、
+`retainedCount +1`，**拿不到 `outcome`，也拿不到 `decidedBy`**。于是
+`scripts/gates/a2a.py` 的 `authority_of(outcome, decided_by)` 永远没有素材。
+
+0.3.0 只补**可观测**，不动契约：
+
+| 项 | 0.3.0 |
+|---|---|
+| `GET /approvals` | 新增 `retained`（已收尾明细数组，`settledAt` 倒序） |
+| `createApprovalRegistry` | 新增 `settled()` |
+| `outcome` 取值 | **不变**：`allowed-once` / `rejected`。超时仍是 `rejected` |
+| 来源 | 只走 `decidedBy`：`master` / `timeout` / `downstream` / `abort` / `shutdown` |
+
+`outcome` 不能改成 `timeout`：内核只认那两个值，改了审批无法结算 → turn 挂死，
+正好违反本插件第一原则（不挂死）。来源信息本来就该由 `decidedBy` 承载，
+0.3.0 只是把它送出了进程。
+
 ## 0.2.0：零新增端口
 
 0.1.0 自开一个监听（`listenPort`，README 示例 19913）。用户否决了那个设计 ——
@@ -109,7 +130,7 @@ curl -s http://127.0.0.1:19912/approvals/health
 端点全部落在 web-submit 那台监听的 `/approvals` 前缀下，**token 就是那台
 监听的 `a2aToken` / `DSH_A2A_TOKEN`**，不是另一把。
 
-### 1. 看待决请求
+### 1. 看待决请求与已收尾明细
 
 ```bash
 curl -H "Authorization: Bearer <a2aToken>" http://<host>:19912/approvals
@@ -133,12 +154,34 @@ curl -H "Authorization: Bearer <a2aToken>" http://<host>:19912/approvals
     }
   ],
   "pendingCount": 1,
-  "retainedCount": 1
+  "retainedCount": 1,
+  "retained": [
+    {
+      "id": "6de9e94d-1882-47fd-9ea5-3b1e894dcf26",
+      "toolName": "write",
+      "outcome": "rejected",
+      "decidedBy": "timeout",
+      "settledAt": 1764891120000
+    }
+  ]
 }
 ```
 
 `id` 取自官方 `approval/asked` 事件，与审计日志里的 id 一致（`idSource`
 为 `approval-asked`）。日志不可读时回退自造 `local-…` 并标 `idSource: "local"`。
+
+`retained` 是 **0.3.0 新增**：已收尾的结局明细，按 `settledAt` **倒序**
+（最新在前，取第一条即最近一次结局），过 `retentionMs` 后清除（与
+`retainedCount` 同源，一起消失）。
+
+| 字段 | 含义 |
+|---|---|
+| `outcome` | 内核拿到的终态：`allowed-once` / `rejected`（契约不变，超时也是 `rejected`） |
+| `decidedBy` | **来源**：`master`（操作者回填）/ `timeout`（没人回应）/ `downstream`（UI/ACP/SDK 作答）/ `abort` / `shutdown` |
+
+`outcome` 分不出「谁决定的」，`decidedBy` 才是归因 —— 消费方判
+`authority=timeout` 读的就是它。明细里**只有这五个字段**，不含 `reason` /
+`sessionId` / 凭据。
 
 ### 2. 回填决定
 
@@ -192,6 +235,7 @@ curl http://<host>:19912/approvals/health
 | 桌面版有人用 | UI 弹窗照常工作，人工点击与操作者回填谁先到谁赢 |
 | `danger-full-access` 预设 | 本来就不产生审批，零变化 |
 | `/a2a` 现有调用方 | 行为、字段、鉴权逐字不变 |
+| **老消费方（0.2.0 口径）** | 只读 `ok` / `pending` / `pendingCount` / `retainedCount` 时**逐字不变**；新增的 `retained` 当不存在即可 |
 
 ## 跨平台
 
@@ -206,7 +250,8 @@ npm test        # node --test test/
 ```
 
 覆盖：待决表幂等性、id 解析、超时兜底、`/approvals` 状态码口径（404 vs 409）、
-挂载判据（没有回填通道就不接管）。真接线的端到端测试在
+挂载判据（没有回填通道就不接管）、已收尾明细（`retained` 的两条归因、倒序、
+保留期清理、不泄密）。真接线的端到端测试在
 `dsh-web-submit/approvals-host.test.mjs`（那里才拥有那台监听）。
 
 ## 依赖

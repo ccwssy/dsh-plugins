@@ -5,7 +5,7 @@
  * 0.2.0 起那套 HTTP 实现整个搬进了 `dsh-web-submit`（同一个端口、同一份
  * `authorizeRequest`/`rejectForgedRequest`），本包只剩纯函数：
  *
- *   `createApprovalRegistry({pending})` → `{ list, stats, decide }`
+ *   `createApprovalRegistry({pending})` → `{ list, stats, settled, decide }`
  *
  * **真接线的端到端测试在 `dsh-web-submit/approvals-host.test.mjs`**：那里起
  * 真监听、发真请求，验 401 / 415 / 403 / 404 / 409 与未挂载时的 404。
@@ -49,10 +49,10 @@ test('statusForError 把三类回填失败映射成可判读的状态码', () =>
     assert.equal(statusForError('not even an error'), 500);
 });
 
-test('registry 只暴露宿主需要的三个方法', () => {
+test('registry 只暴露宿主需要的方法（其余一概不外泄）', () => {
     const pending = makePending();
     const registry = createApprovalRegistry({ pending });
-    assert.deepEqual(Object.keys(registry).sort(), ['decide', 'list', 'stats']);
+    assert.deepEqual(Object.keys(registry).sort(), ['decide', 'list', 'settled', 'stats']);
     pending.close();
 });
 
@@ -152,5 +152,83 @@ test('A2 的反向证明：主控不回应由超时兜底，不靠 HTTP 面', as
     const after = registry.decide({ id: record.id, outcome: 'allowed-once' });
     assert.equal(after.status, 409);
     assert.equal(after.body.error.decidedBy, 'timeout');
+    pending.close();
+});
+
+// ── 0.3.0：`GET /approvals` 新增 retained 明细 ───────────────────────────
+
+test('stats() 展开带出 retained 明细，且老字段逐字不变', () => {
+    const pending = makePending();
+    const registry = createApprovalRegistry({ pending });
+    const record = openOne(pending);
+    registry.decide({ id: record.id, outcome: 'allowed-once' });
+    const stats = registry.stats();
+    assert.equal(stats.pendingCount, 0);
+    assert.equal(stats.retainedCount, 1, 'retainedCount 仍是数字，语义不变');
+    assert.equal(typeof stats.retainedCount, 'number');
+    assert.equal(Array.isArray(stats.retained), true);
+    assert.equal(stats.retained.length, 1);
+    assert.deepEqual(stats.retained[0], {
+        id: record.id,
+        toolName: 'write',
+        outcome: 'allowed-once',
+        decidedBy: 'master',
+        settledAt: pending.lookup(record.id).settledAt,
+    });
+    assert.equal('pending' in stats, false, 'stats 里仍不许有 pending 键');
+    pending.close();
+});
+
+test('settled() 与 stats().retained 同源同序', () => {
+    // 时钟必须可控：同一毫秒收尾的两条 settledAt 相等，顺序就无从断言。
+    let now = 1000;
+    const pending = new PendingApprovals({ timeoutMs: 60000, retentionMs: 60000, now: () => now, logger: quiet });
+    const registry = createApprovalRegistry({ pending });
+    const first = openOne(pending, { sessionId: 's-1' });
+    registry.decide({ id: first.id, outcome: 'rejected' });
+    now += 10;
+    const second = openOne(pending, { sessionId: 's-2' });
+    registry.decide({ id: second.id, outcome: 'allowed-once' });
+    assert.deepEqual(registry.settled(), registry.stats().retained);
+    assert.deepEqual(registry.settled().map((item) => item.id), [second.id, first.id], '最新在前');
+    pending.close();
+});
+
+test('超时结局经 registry 可读：outcome=rejected 且 decidedBy=timeout', async () => {
+    const pending = makePending({ timeoutMs: 40 });
+    const registry = createApprovalRegistry({ pending });
+    const record = openOne(pending);
+    await record.promise;
+    const [first] = registry.settled();
+    assert.equal(first.id, record.id);
+    assert.equal(first.outcome, 'rejected');
+    assert.equal(first.decidedBy, 'timeout');
+    pending.close();
+});
+
+test('retained 明细随 retentionMs 清理，retainedCount 同步', async () => {
+    let now = 1000;
+    const pending = new PendingApprovals({ timeoutMs: 60000, retentionMs: 1000, now: () => now, logger: quiet });
+    const registry = createApprovalRegistry({ pending });
+    const record = openOne(pending);
+    registry.decide({ id: record.id, outcome: 'rejected' });
+    assert.equal(registry.stats().retainedCount, 1);
+    assert.equal(registry.stats().retained.length, 1);
+    now += 5000;
+    const after = registry.stats();
+    assert.equal(after.retainedCount, 0);
+    assert.equal(after.retained.length, 0);
+    pending.close();
+});
+
+test('retained 明细不泄密：无 token、无密码、无文件正文', () => {
+    const pending = makePending();
+    const registry = createApprovalRegistry({ pending });
+    const record = openOne(pending);
+    registry.decide({ id: record.id, outcome: 'rejected' });
+    const text = JSON.stringify(registry.stats().retained);
+    for (const forbidden of ['token', 'password', 'secret', 'escalate sandbox']) {
+        assert.equal(text.includes(forbidden), false, '明细里不许出现 ' + forbidden);
+    }
     pending.close();
 });
