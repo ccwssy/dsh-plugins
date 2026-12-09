@@ -1,5 +1,46 @@
 # CHANGELOG — dsh-approval-rt
 
+## 0.3.1 (2026-12-09)
+
+**已收尾的审批可查归属**：按 `docs/dsh-plugins-dsh-approval-attrib-requirement.md`
+实现。0.3.0 的 `retained[i]` 只有结局五字段，审批一收尾就回答不了「这条审批
+属于哪个会话、哪次工具调用」——`sessionId` 与 `callId` 在 `listSettled()`
+里被丢掉，而下一单「审批按派工分流回发起方」的唯一关联键正是 `sessionId`。
+
+### 新增
+
+- `PendingApprovals.listSettled()` 的每条记录补出 `sessionId` 与 `callId`，
+  值直接取自**同一个记录对象**（`open()` 时已归一，收尾不重新推导），因此与
+  它在 `pending` 阶段给出的完全一致。
+- `GET /approvals` 的 `retained[i]` 随之带出这两个键（明细走 `stats()` 展开，
+  宿主不需要改）。
+
+### 取值约定（刻意的不对称，不是笔误）
+
+| 字段 | 缺值 | 理由 |
+|---|---|---|
+| `callId` | `null`，字段保留 | `pending` 侧本来就是 `null`（`record.callId ?? null`） |
+| `sessionId` | `""`，字段保留 | `pending` 侧本来就是空串（`typeof session?.id === 'string' ? session.id : ''`） |
+
+两者都**不省略字段、不编造占位值**：消费方要能区分「没有这个值」与
+「字段不存在」。`record.callId || ''` / `record.sessionId || 'unknown'`
+这类写法都是缺陷。
+
+### 不变（逐字核对过）
+
+- `retained[i]` 既有五字段（`id` / `toolName` / `outcome` / `decidedBy` /
+  `settledAt`）一个都不改名、不删除、不改类型。
+- `pending[i]` 字段集合一位不变（`describeRequest` 未动）。
+- `outcome` 取值集合（`allowed-once` / `rejected`）与 `decidedBy` 取值集合
+  （`master` / `timeout` / `downstream` / `abort` / `shutdown`）不变；
+  超时仍以 `outcome=rejected` + `decidedBy=timeout` 收尾，只是现在**带归属**。
+- `#prune()` 保留期与 `retainedCount` 口径不变，排序仍是 `settledAt` 倒序。
+- `/approvals/health`、`/approvals/decide` 应答体不变；`/approvals` 的路由、
+  鉴权、伪造闸归宿主，本包不动。
+- 事件流（`approval/asked` / `approval/decided`）的出现时机与内容不变。
+
+@author 小鱼
+
 ## 0.3.0 (2026-12-09)
 
 **已收尾的结局可读**：按 `docs/dsh-plugins-dsh-approval-settled-requirement.md`

@@ -301,8 +301,12 @@ export class PendingApprovals {
      * `rejected`），超时与主控回填在 `outcome` 上无法区分，**来源只在
      * `decidedBy` 里**。没有这份明细，`decidedBy` 就永远出不了进程。
      *
-     * 字段刻意只给「结局」这五个：`reason` / `sessionId` 之类的请求快照
-     * 留着不出这个门 —— 消费方要的是归因，不是审批正文。
+     * 字段是「结局五字段 + 归属两键」：`sessionId` / `callId` 与同一条审批在
+     * `pending` 阶段给出的**完全同源**（同一个记录对象，不重新推导），因为
+     * 收尾之后消费方还要能回答「这条审批属于哪个会话、哪次工具调用」。
+     * 缺值不省略字段：`callId` 缺就是 `null`，`sessionId` 缺就是 `""`——
+     * 与 {@link describeRequest} 逐字一致（在 {@link open} 时已归一）。
+     * 审批正文（`reason` / `requestedMode`）仍然不出这个门。
      *
      * 保留期与 {@link stats} 的 `retainedCount` 同源：同一个 `#prune()`，
      * 过 `retentionMs` 一起消失，不额外延长。
@@ -318,6 +322,8 @@ export class PendingApprovals {
                 outcome: record.outcome,
                 decidedBy: record.decidedBy,
                 settledAt: record.settledAt,
+                sessionId: record.sessionId,
+                callId: record.callId ?? null,
             });
         }
         return out.sort((left, right) => right.settledAt - left.settledAt);

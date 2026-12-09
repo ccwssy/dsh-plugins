@@ -25,6 +25,26 @@
 关键判据：`unavailable` **不算决定**。无头进程里下游立刻返回 unavailable
 （没有 UI 应答者），把它当结果就轮不到操作者开口了。
 
+## 0.3.1：已收尾的审批可查归属
+
+0.3.0 的 `retained[i]` 只有结局五字段（`id` / `toolName` / `outcome` /
+`decidedBy` / `settledAt`），审批一收尾就**回答不了「这条审批属于哪个会话、
+哪次工具调用」** —— `sessionId` 与 `callId` 在收尾时被丢掉了。0.3.1 把这两个
+键补回来，值直接取自**同一个记录对象**（不在收尾时重新推导），所以与它在
+`pending` 阶段给出的完全一致：
+
+| 项 | 0.3.0 | 0.3.1 |
+|---|---|---|
+| `retained[i].sessionId` | 无 | **有**；无会话来源时为 `""`（与 `describeRequest` 一致） |
+| `retained[i].callId` | 无 | **有**；缺失时为 `null`，**不省略字段、不写空串** |
+| 既有五字段 | — | 一个都不改名、不删除、不改类型 |
+| `pending[i]` | 十字段 | **一位不变** |
+| `outcome` / `decidedBy` 取值集合 | — | 不变 |
+
+`callId` 的 `null` 与 `sessionId` 的 `""` 是刻意的不对称：前者在 `pending`
+侧本来就是 `null`（`record.callId ?? null`），后者本来就是空串。消费方要能
+区分「没有这个值」与「字段不存在」。
+
 ## 0.3.0：已收尾的结局可读
 
 `authority=timeout` 这个归因一直在内部（`settle(id, 'rejected', 'timeout')`），
@@ -161,7 +181,9 @@ curl -H "Authorization: Bearer <a2aToken>" http://<host>:19912/approvals
       "toolName": "write",
       "outcome": "rejected",
       "decidedBy": "timeout",
-      "settledAt": 1764891120000
+      "settledAt": 1764891120000,
+      "sessionId": "…",
+      "callId": "call-7"
     }
   ]
 }
@@ -178,10 +200,13 @@ curl -H "Authorization: Bearer <a2aToken>" http://<host>:19912/approvals
 |---|---|
 | `outcome` | 内核拿到的终态：`allowed-once` / `rejected`（契约不变，超时也是 `rejected`） |
 | `decidedBy` | **来源**：`master`（操作者回填）/ `timeout`（没人回应）/ `downstream`（UI/ACP/SDK 作答）/ `abort` / `shutdown` |
+| `sessionId` | **0.3.1 新增**：发起审批的会话；无会话来源时为空串 `""` |
+| `callId` | **0.3.1 新增**：触发审批的工具调用 id；缺失时为 `null`（字段保留） |
 
 `outcome` 分不出「谁决定的」，`decidedBy` 才是归因 —— 消费方判
-`authority=timeout` 读的就是它。明细里**只有这五个字段**，不含 `reason` /
-`sessionId` / 凭据。
+`authority=timeout` 读的就是它。`sessionId` / `callId` 让消费方能把收尾记录
+**反查回发起方**（需求书下一单「审批按派工分流」的唯一关联键）。明细里
+不含 `reason` / `requestedMode` —— 归属不是审批正文，正文不出这个门。
 
 ### 2. 回填决定
 
@@ -251,7 +276,8 @@ npm test        # node --test test/
 
 覆盖：待决表幂等性、id 解析、超时兜底、`/approvals` 状态码口径（404 vs 409）、
 挂载判据（没有回填通道就不接管）、已收尾明细（`retained` 的两条归因、倒序、
-保留期清理、不泄密）。真接线的端到端测试在
+保留期清理、不泄密）、收尾侧的归属两键（`sessionId` / `callId` 与 `pending`
+时一致，`null` 与 `""` 不混同，超时路径不漏）。真接线的端到端测试在
 `dsh-web-submit/approvals-host.test.mjs`（那里才拥有那台监听）。
 
 ## 依赖
