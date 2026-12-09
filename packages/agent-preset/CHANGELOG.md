@@ -2,6 +2,26 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.0.2
+
+**处理 v1.0.1 §5 记录的遗留：`workflowEngine` 改用共享命名 realm。**
+
+### 1. `workflowEngine` 改用共享命名 realm
+
+`delegation` 与 `workflow` 两个组现在都写 `isolate: { workflowEngine: 'workflow-engine' }`。
+
+官方 `ptc.patch.yml` 把 `workflow-ptc` / `tool-workflow` 放在 `delegation` 组**内**、用 `true`（LocalRealm）。
+青羽把这两行拆到独立的 `workflow` 组，于是两处 `true` 会各建一个互不可见的 realm——将来把 provider
+挪进 `delegation` 时 `ctx.workflowEngine` 会**静默断链**：工具注册不上，不报错。
+
+字符串 label 由所有携带它的 entry 共享，组怎么拆都解析到同一个 engine。`delegation` 组内目前没有
+`workflowEngine` 消费者，所以这层隔离现在是**惰性的**——它的价值正是让将来那次移动不踩坑。
+
+`test/workflow-realm.test.mjs` 钉住三件事：两组 label 相同、任何组都不得用布尔 label、provider 与
+consumer 同组。
+
+`node --test test/` → **81 pass / 0 fail**（v1.0.1 是 78）。
+
 ## v1.0.1
 
 **修 1.0.0 的一个「会话起不来」缺陷：LSP 三件套平铺在预设顶层，注册表拒绝挂载整棵预设树。**
@@ -76,21 +96,9 @@ provider，会静默降级为「no provider for this file」——不报错，�
 
 `node --test test/` → **78 pass / 0 fail**（新增「移除行」「数值字段 / env 校验」「prompt 段落保留」三组断言）。
 
-### 6. `workflowEngine` 改用共享命名 realm（§5 遗留，已处理）
-
-`delegation` 与 `workflow` 两个组现在都写 `isolate: { workflowEngine: 'workflow-engine' }`。
-
-官方 `ptc.patch.yml` 把 `workflow-ptc` / `tool-workflow` 放在 `delegation` 组**内**、用 `true`（LocalRealm）。
-青羽把这两行拆到独立的 `workflow` 组，于是两处 `true` 会各建一个互不可见的 realm——将来把 provider
-挪进 `delegation` 时 `ctx.workflowEngine` 会**静默断链**：工具注册不上，不报错。
-
-字符串 label 由所有携带它的 entry 共享，组怎么拆都解析到同一个 engine。`delegation` 组内目前没有
-`workflowEngine` 消费者，所以这层隔离现在是**惰性的**——它的价值正是让将来那次移动不踩坑。
-
-`test/workflow-realm.test.mjs` 钉住三件事：两组 label 相同、任何组都不得用布尔 label、provider 与
-consumer 同组。
-
-`node --test test/` → **81 pass / 0 fail**。
+遗留（记录在案，v1.0.2 处理）：`delegation` 组没有 `isolate`，而官方 `ptc.patch.yml` 给它写了
+`isolate: { workflowEngine: true }`。当前 `workflow-ptc` 在独立的 `workflow` 组里，不冲突；将来若把
+`workflow-ptc` 移进 `delegation`，两处 `true` 会各建一个 LocalRealm，`ctx.workflowEngine` 就断了。
 
 ## v1.0.0
 
