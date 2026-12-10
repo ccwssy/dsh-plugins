@@ -75,14 +75,21 @@ only speaks api since 0.7.0`),同一进程只打一次。`DSH_WEB_SUBMIT_TRANSPO
 | 平台/场景 | `restartMode` | 重启怎么发生 | `portMayChange` |
 |---|---|---|---|
 | Linux + systemd 用户单元(`dsh-web.service` 等含 `dsh` 的单元) | `systemd` | 进程 `exit 75`,`Restart=on-failure` 拉起 | `false`,页面自动刷新 |
-| Windows 桌面版(host 子进程,`ELECTRON_RUN_AS_NODE=1` + IPC) | `desktop` | 独立 PowerShell 助手**杀掉整个桌面壳再拉起** | `true`,端口会变,页面不会自己回来 |
+| Windows 桌面版(host 子进程,`ELECTRON_RUN_AS_NODE=1` + IPC) | `desktop` | 独立 PowerShell 助手**杀掉整个桌面壳再拉起**(助手经 `wscript` 无窗口启动,壳经 `rundll32` 拉起) | `true`,端口会变,页面不会自己回来 |
 | 手工 `dsh web` / 被无关单元启动(如 agent shell 里的 `hermes-gateway.service`) | `none` | 端点 `409`,只能手动重启 | — |
 
 - **为什么桌面版要整壳重启**:桌面版把 web 服务跑在 host 子进程里,壳对它是「崩溃监控」语义 ——
   host 非零退出会弹「启动失败」对话框(选项:退出/重启/禁用第三方插件),**不会自动复活**。
   所以端点注册一个**一次性计划任务**,以**本进程自身的交互账户**运行助手:按
-  `ExecutablePath == 本进程 execPath` 精确匹配杀进程、等干净、再 `Start-Process` 拉起壳,
-  最后自删该计划任务。
+  `ExecutablePath == 本进程 execPath` 精确匹配杀进程、等干净、再拉起壳,最后自删该计划任务。
+- **助手与壳各用一级"不带控制台"的宿主**:任务动作是 `wscript.exe` 跑一个一次性启动器(GUI 子系统),
+  它用 `conhost.exe --headless` 起 PowerShell 助手 —— 助手因此有一个**没有窗口**的控制台;
+  助手再经 `rundll32.exe` 的 `ShellExec_RunDLL` 拉起壳。
+  两级宿主都是 GUI 子系统进程、自己不带控制台,所以整条链上没有控制台窗口,壳也不会挂在助手的控制台上。
+  只给 powershell 加 `-WindowStyle Hidden` 不够:它是控制台程序,控制台窗口先被创建再隐藏,冷启动时会闪一下(实测 3 次里 1 次)。
+  **直连 `powershell.exe`(或更早的 `.cmd` 包装)不行**:任务是交互账户下的,执行控制台程序必然分配
+  控制台窗口 —— Windows 11 的默认终端还会为它开一个可见窗口;壳一旦挂上去,那个窗口就一直不消失,
+  关掉它连壳一起被杀(0.9.0 实测现象)。
 - **普通 `spawn` 两条路都不通**:`detached + stdio:"ignore"` 下 Windows PowerShell 5.1 拿到无效
   stdio 句柄,脚本根本不执行(只有落盘的 ps1、没有日志);换成真实文件句柄或 `cmd /c start` 能跑,
   但壳一退出就连坐死 —— 壳把所有后代关进同一个 Job Object。**Task Scheduler 的进程在 Job 之外**,
@@ -96,8 +103,12 @@ only speaks api since 0.7.0`),同一进程只打一次。`DSH_WEB_SUBMIT_TRANSPO
   不会为了换插件版本杀掉正在跑的任务。
 - **设置页不再有通道行**:0.7.0 删了「headless 通道」选择行(只剩 api 一条通道),
   重启入口只剩侧边栏底部这一个。
-- **桌面版首次试跑**:带 `DSH_WEB_SUBMIT_RESTART_DRYRUN=1` 启动 dsh,端点只落盘助手脚本并回
-  `202 {dryRun:true}`(不杀不拉),确认 `restartMode=desktop` 与脚本内容无误后再去掉该变量。
+- **桌面版首次试跑**:带 `DSH_WEB_SUBMIT_RESTART_DRYRUN=1` 启动 dsh,端点只落盘助手脚本与启动器
+  (`.ps1` + `.vbs`)并回 `202 {dryRun:true}`(不杀不拉、不注册任务),确认
+  `restartMode=desktop` 与脚本内容无误后再去掉该变量。
+- **助手日志能看出卡在哪一步**:注册任务 / 启动任务由端点应答里的 `detail` 给出;杀进程
+  (`found=` / `stop <pid>` / `left=`)、拉起壳(`launch-host` / `relaunched` 或 `relaunch-fail`)、
+  清理(`script-removed` / `task-removed`)落在 `helper.logPath` 指向的日志里。
 
 ### `api` 通道的凭证细节
 

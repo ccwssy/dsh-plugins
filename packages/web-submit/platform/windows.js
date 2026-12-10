@@ -43,6 +43,18 @@ export function desktopShellExe(options = {}) {
  * `$Exe` is matched through `Get-CimInstance Win32_Process.ExecutablePath`
  * rather than `Get-Process.Path`: both work on 5.1, but the CIM field is the
  * documented one and also works when the process object cannot be opened.
+ *
+ * Two hosts are involved, both on purpose:
+ * 1. Task Scheduler starts `wscript.exe` (a GUI-subsystem host) which starts
+ *    this helper with SW_HIDE. A console program started straight from a task
+ *    gets a console window, and on Windows 11 the default terminal host shows
+ *    one for it even with `-WindowStyle Hidden`.
+ * 2. The helper relaunches the shell through `rundll32.exe` + `ShellExec_RunDLL`.
+ *    Starting the shell as the helper's own child would give it the helper's
+ *    console: the shell then holds the console open (its window outlives the
+ *    restart) and a close event on that console terminates it.
+ * Both hosts are GUI-subsystem processes that own no console, so nothing in
+ * this chain can hand a console to the shell or keep one alive.
  */
 const WINDOWS_RESTART_SCRIPT = `param([string]$Exe, [string]$Log, [string]$Task)
 $ErrorActionPreference = 'Continue'
@@ -53,7 +65,7 @@ Start-Sleep -Milliseconds 1200
 # name is a product detail that can change between releases, while $Exe is read
 # from this process's own execPath.
 function Targets() { @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -eq $Exe }) }
-$targets = Targets
+$targets = @(Targets)
 W ("found=" + $targets.Count)
 foreach ($p in $targets) {
   try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; W ("stop " + $p.ProcessId) }
@@ -61,15 +73,73 @@ foreach ($p in $targets) {
 }
 $deadline = (Get-Date).AddSeconds(15)
 while ((Get-Date) -lt $deadline) {
-  if ((Targets).Count -eq 0) { break }
+  if (@(Targets).Count -eq 0) { break }
   Start-Sleep -Milliseconds 250
 }
-W ("left=" + (Targets).Count)
+W ("left=" + @(Targets).Count)
 Start-Sleep -Milliseconds 800
-try { Start-Process -FilePath $Exe -WorkingDirectory (Split-Path -Parent $Exe); W "relaunched" }
+# Relaunch through a console-free host (see the header comment). The pid of that
+# host is logged: it is the new shell's parent, which is what makes "the shell is
+# not a console host's child" checkable after the fact.
+$hostExe = Join-Path $env:SystemRoot 'System32\\rundll32.exe'
+W ("launch-host exe=" + $hostExe + " exists=" + (Test-Path -LiteralPath $hostExe))
+$launcher = $null
+try {
+  $launcher = Start-Process -FilePath $hostExe -ArgumentList ('shell32.dll,ShellExec_RunDLL "{0}"' -f $Exe) -WorkingDirectory (Split-Path -Parent $Exe) -PassThru -ErrorAction Stop
+  if ($launcher -eq $null) { W "relaunch-fail start-process returned no process (working directory missing?)" }
+  else { W ("launch-host rundll32 pid=" + $launcher.Id) }
+}
 catch { W ("relaunch-fail " + $_.Exception.Message) }
-if ($Task -ne '') { try { schtasks /Delete /TN $Task /F | Out-Null; W "task-removed" } catch { W "task-remove-fail" } }
+if ($launcher -ne $null) {
+  $deadline = (Get-Date).AddSeconds(15)
+  $live = @()
+  while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 250
+    $live = @(Targets)
+    if ($live.Count -gt 0) { break }
+  }
+  if (@($live).Count -gt 0) { W ("relaunched pid=" + ((@($live) | ForEach-Object { $_.ProcessId }) -join ',')) }
+  else { W "relaunch-fail no process appeared" }
+}
+try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction Stop; W "script-removed" }
+catch { W ("script-remove-fail " + $_.Exception.Message) }
+if ($Task -ne '') {
+  try { Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction Stop; W "task-removed" }
+  catch { W ("task-remove-fail " + $_.Exception.Message) }
+}
 W "done"
+`;
+
+/**
+ * Launcher in front of {@link WINDOWS_RESTART_SCRIPT}, generated per restart.
+ *
+ * Task Scheduler runs it with `wscript.exe`, which is a GUI-subsystem process: it
+ * owns no console, so the helper started from here with SW_HIDE never allocates
+ * a console window. Starting the helper straight from the task does — on Windows
+ * 11 the default terminal host opens a window for it even when the helper asks
+ * for `-WindowStyle Hidden`. The launcher deletes itself once the helper is up.
+ *
+ * ASCII-only, like the helper (Windows Script Host reads it with the ANSI code
+ * page).
+ */
+const WINDOWS_RESTART_LAUNCHER = `Option Explicit
+Dim shell, fso
+Set shell = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
+' Errors are handled here: under //B a failure must not pop a dialog, and it must
+' still leave a line in the helper log -- otherwise a restart that never started
+' looks exactly like one that is still starting.
+On Error Resume Next
+' 0 = SW_HIDE: the helper is a console program, keep its window out of sight.
+shell.Run "COMMAND", 0, False
+If Err.Number <> 0 Then
+  fso.OpenTextFile("LOGPATH", 8, True, 0).WriteLine Now & " launcher-fail " & Err.Number & " " & Err.Description
+  Err.Clear
+End If
+On Error GoTo 0
+WScript.Sleep 2000
+On Error Resume Next
+fso.DeleteFile WScript.ScriptFullName, True
 `;
 
 /**
@@ -82,6 +152,11 @@ export function restartSpawnOptions() {
     String(process.env.DSH_WEB_SUBMIT_RESTART_DRYRUN || "").trim().toLowerCase(),
   );
   return dryRun ? { dryRun: true } : {};
+}
+
+/** Wrap a value for a PowerShell command line (tasks and paths may hold spaces). */
+function quote(value) {
+  return '"' + value + '"';
 }
 
 /**
@@ -115,25 +190,35 @@ export function spawnDesktopRestart(exe, options = {}) {
   writeFileSync(scriptPath, WINDOWS_RESTART_SCRIPT, "utf8");
   const platform = options.platform ?? process.platform;
   const dryRun = options.dryRun === true || options.platform !== void 0;
-  // Off Windows there is no powershell.exe; writing the script is the whole
-  // contract for tests, and production never reaches this on another platform.
-  if (platform !== "win32" || dryRun) return { scriptPath, logPath, taskName, pid: null, dryRun };
-
   const env = options.env ?? process.env;
   const systemRoot = env.SystemRoot || env.windir || "C:\\Windows";
   const powershell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  // A .cmd wrapper keeps the task action short (schtasks truncates long ones)
-  // and gives the PowerShell exit a stable parent.
-  const cmdPath = join(dir, `dsh-web-submit-restart-${stamp}.cmd`);
-  writeFileSync(
-    cmdPath,
-    [
-      "@echo off",
-      `"${powershell}" -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}" -Exe "${exe}" -Log "${logPath}" -Task "${taskName}"`,
-      "",
-    ].join("\r\n"),
-    "utf8",
+  const wscript = join(systemRoot, "System32", "wscript.exe");
+  const conhost = join(systemRoot, "System32", "conhost.exe");
+  // The task action is wscript.exe running the launcher, which starts the helper
+  // as a *headless* console: conhost --headless allocates a console with no window
+  // at all. Pointing the task straight at powershell.exe (0.9.0) or at a .cmd
+  // wrapper (before that) makes the task host allocate a console for a console
+  // program: on Windows 11 the default terminal host opens a visible window for
+  // it. SW_HIDE alone is not enough either — powershell is a console program, so a
+  // console window gets created and then hidden, which still flashes on a cold
+  // start (measured: 1 of 3 runs showed a visible console window).
+  const helperCommand = [
+    quote(conhost), "--headless",
+    quote(powershell),
+    "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
+    "-File", quote(scriptPath),
+    "-Exe", quote(exe),
+    "-Log", quote(logPath),
+    "-Task", quote(taskName),
+  ].join(" ");
+  const launcherPath = join(dir, `dsh-web-submit-restart-${stamp}.vbs`);
+  const launcherBody = WINDOWS_RESTART_LAUNCHER.replace("COMMAND", helperCommand.replace(/"/g, '""')).replace(
+    "LOGPATH",
+    logPath.replace(/"/g, '""'),
   );
+  writeFileSync(launcherPath, launcherBody, "utf8");
+  const taskArguments = "//B //Nologo " + quote(launcherPath);
 
   // Register + start the task through one PowerShell invocation.
   //
@@ -145,21 +230,36 @@ export function spawnDesktopRestart(exe, options = {}) {
   const launcher = [
     "$ErrorActionPreference='Stop'",
     "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-    `$a=New-ScheduledTaskAction -Execute '${cmdPath.replace(/'/g, "''")}' -WorkingDirectory '${dir.replace(/'/g, "''")}'`,
+    "$a=New-ScheduledTaskAction -Execute '" + wscript.replace(/'/g, "''") +
+      "' -Argument '" + taskArguments.replace(/'/g, "''") +
+      "' -WorkingDirectory '" + dir.replace(/'/g, "''") + "'",
     // RunLevel must mirror this process's own elevation. Registering a
-    // `Highest` task needs an elevated token; a Desktop shell launched by an
+    // "Highest" task needs an elevated token; a Desktop shell launched by an
     // Interactive+Limited scheduled task is NOT elevated, and the register
     // fails with E_ACCESSDENIED (0x80070005) — silently, because the failure
     // is only a nonzero spawnSync status. Worse, the relaunched shell inherits
-    // the task's level, so asking for `Highest` from a Limited shell is not
+    // the task's level, so asking for "Highest" from a Limited shell is not
     // merely impossible, it is the wrong target state. Read the live token.
     "$elevated=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
     "$lvl=if($elevated){'Highest'}else{'Limited'}",
     "$p=New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel $lvl",
-    `Register-ScheduledTask -TaskName '${taskName}' -Action $a -Principal $p -Force | Out-Null`,
-    `Start-ScheduledTask -TaskName '${taskName}'`,
-    "Write-Output ('OK sid=' + $sid + ' level=' + $lvl)",
+    // -Hidden keeps a one-shot helper out of the task list; the helper itself is
+    // a console program, so its *window* is what -WindowStyle Hidden above
+    // suppresses. The time limit bounds a wedged helper: a task stuck Running
+    // would leave the task entry — and whatever it holds open — alive forever.
+    "$s=New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)",
+    "Register-ScheduledTask -TaskName '" + taskName + "' -Action $a -Principal $p -Settings $s -Force | Out-Null",
+    "Write-Output ('OK register sid=' + $sid + ' level=' + $lvl)",
+    "Start-ScheduledTask -TaskName '" + taskName + "'",
+    "Write-Output 'OK start'",
   ].join("; ");
+
+  // Off Windows there is no powershell.exe; writing the script is the whole
+  // contract for tests, and production never reaches this on another platform.
+  // "command" is what would be run, so dryRun can be checked without a task.
+  if (platform !== "win32" || dryRun) {
+    return { scriptPath, logPath, taskName, pid: null, dryRun, command: launcher, launcherPath };
+  }
 
   const registered = spawnSync(powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", launcher], {
     encoding: "utf8",
@@ -168,9 +268,12 @@ export function spawnDesktopRestart(exe, options = {}) {
     cwd: dir,
   });
   const out = String((registered.stdout || "") + (registered.stderr || "")).trim();
-  const started = out.includes("OK sid=");
-  if (!started) {
+  // Two markers rather than one: a task that registers but never starts is a
+  // different failure (start step) from one that never registers, and the reply
+  // has to point at the step that actually failed.
+  const scheduled = out.includes("OK register") && out.includes("OK start");
+  if (!scheduled) {
     console.warn("dsh-web-submit: could not schedule the restart helper: " + (out || "(no output)"));
   }
-  return { scriptPath, logPath, taskName, pid: null, dryRun: false, scheduled: started, detail: out };
+  return { scriptPath, logPath, taskName, pid: null, dryRun: false, scheduled, detail: out, launcherPath };
 }
