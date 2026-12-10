@@ -3,6 +3,39 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.9.1
+
+**修复 Windows 桌面版重启的三个连带现象：可见 CMD 窗口、该窗口不消失、关掉它连桌面壳一起关闭。**
+
+### 为什么
+
+0.9.0 的重启助手有两个宿主问题，叠在一起就是用户看到的那一幕：
+
+1. 计划任务的 action 指向一个临时 `.cmd` 包装。任务是注册给**交互账户**的，交互会话下执行控制台程序
+   必然分配控制台窗口；Windows 11 的默认终端还会为它开一个终端窗口。
+2. 助手用 `Start-Process` 起桌面壳 —— 壳成了助手的子进程，挂在同一个控制台上。于是那个窗口
+   被壳持有、一直不消失；关掉窗口时系统向控制台上的进程发关闭事件，壳跟着退出。
+
+第三条（计划任务没带 `-Settings`）只是让任务本身在任务列表里可见，不是窗口的来源。
+
+### 改法
+
+- 任务动作改为 `wscript.exe` 跑一个一次性启动器（`.vbs`）；启动器用
+  `conhost.exe --headless` 起 PowerShell 助手（控制台存在，但**没有窗口**）；助手再经
+  `rundll32.exe` 的 `ShellExec_RunDLL` 拉起桌面壳。
+  两级宿主都是 GUI 子系统进程、自己不带控制台，因此整条链上不出现任何控制台窗口，壳也不挂在助手的控制台上。
+  只给 powershell 加 `-WindowStyle Hidden` 不够：它是控制台程序，控制台窗口会先创建再隐藏，
+  冷启动时仍会闪一下（实测 3 次里 1 次）。
+- 计划任务补上 `-Settings`（`-Hidden`、电源条件、10 分钟执行上限），执行上限顺带兜住卡死的助手。
+- 助手用完自删脚本与任务；启动器起完助手后自删。启动器起不来助手时，先往助手日志写一行
+  `launcher-fail <code> <描述>` 再自删 —— 否则「重启没启动」和「重启还在启动」在日志上分不出来。
+- 助手日志补齐每一步：杀进程（`found=` / `stop` / `left=`）、拉起壳（`launch-host` / `relaunched` / `relaunch-fail`）、
+  清理（`script-removed` / `task-removed`）；端点应答的 `detail` 区分「注册失败」与「启动任务失败」。
+- `spawnDesktopRestart` 的 dry-run 额外返回 `command`（将要执行的注册命令）与 `launcherPath`，
+  便于在不注册任务的前提下核对形态。
+
+端点契约、202/409/`none` 语义、`ExecutablePath` 精确匹配规则、`DSH_WEB_SUBMIT_RESTART_DRYRUN=1` 的「只写不跑」语义均未变，
+Linux `systemd` 路径未动。
 ## v0.9.0
 
 **新增 `POST /x/headless/cancel` —— 中止会话不再需要外部调用方持有 web 凭据。**
