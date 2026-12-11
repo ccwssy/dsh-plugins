@@ -1,0 +1,210 @@
+/**
+ * dsh-web-submit — 本进程自己那条 /api 通道。
+ *
+ * 0.9.3 从 index.js 的 apply() 闭包里原样搬出，行为零变化：仍是「换一次
+ * cookie、401 重换一次、按描述符错误协商 endpoint 拼写与参数名」这一套。
+ * 唯一的结构变化是把闭包变量换成工厂参数（credential / baseUrl /
+ * getConnection），因为 ctx 与凭据状态归 apply() 所有。
+ *
+ * 为什么要那条通道：dsh 0.2.1-alpha.4 起 /api 由 Connection.admit() 把关，
+ * 需要从进程启动令牌换来的签名 cookie；令牌是进程内的、从不落盘。所以插件
+ * 向进程内的 connection 服务要带令牌的 /connect URL，换一次，之后每个 /api
+ * 请求都重放这个 cookie。
+ *
+ * @author 小鱼2
+ */
+import { randomUUID } from "node:crypto";
+
+/**
+ * 本 harness 根本没这个端点（或拒绝所有已知 payload 形态）。
+ *
+ * 它不是业务拒绝：重试无意义，所以用 code 说明，而不是让调用方去解析文案。
+ */
+export const CODE_ENDPOINT_UNAVAILABLE = "endpoint-unavailable";
+
+/** Every Set-Cookie the response carries, across Node versions. */
+function readSetCookies(headers) {
+  if (typeof headers.getSetCookie === "function") return headers.getSetCookie();
+  const single = headers.get("set-cookie");
+  return single === null ? [] : [single];
+}
+
+/**
+ * @param options.credential - createCredentialState() 的那个对象（apply 拥有）。
+ * @param options.baseUrl - () => "http://127.0.0.1:<port>"。
+ * @param options.getConnection - () => 进程内 connection 服务（可能 undefined）。
+ * @returns {{rpc: Function, credentialReady: Function, apiFetch: Function}}
+ */
+export function createRpcClient(options) {
+  const credential = options.credential;
+  const baseUrl = options.baseUrl;
+  const getConnection = options.getConnection;
+  let credentialExchange;
+
+  /**
+   * Mint the /api credential from this process's own launch token: ask the
+   * in-process connection service for the tokenized /connect URL, then keep
+   * the cookie it sets. Returns false when the harness does not need one
+   * (older 0.2.x, where /api is open on loopback).
+   */
+  async function exchangeCredential() {
+    const connection = getConnection();
+    if (connection === void 0 || typeof connection.authenticatedUrl !== "function") return false;
+    const connect = new URL("/connect", baseUrl());
+    connect.searchParams.set("interactions", "answer");
+    const res = await fetch(connection.authenticatedUrl(connect.href), {
+      method: "GET",
+      redirect: "manual",
+    });
+    if (res.status < 300 || res.status >= 400) {
+      throw new Error("credential exchange failed: HTTP " + res.status);
+    }
+    const cookies = readSetCookies(res.headers)
+      .map((value) => value.split(";")[0].trim())
+      .filter(Boolean);
+    if (cookies.length === 0) throw new Error("credential exchange returned no session cookie");
+    credential.adopt(cookies.join("; "));
+    return true;
+  }
+
+  function credentialReady() {
+    if (credentialExchange === void 0) {
+      credentialExchange = exchangeCredential().catch((error) => {
+        credentialExchange = void 0;
+        throw error;
+      });
+    }
+    return credentialExchange;
+  }
+
+  /** One call to the harness's own /api surface, re-authenticating at most once. */
+  async function apiFetch(path, init, retried = false) {
+    const headers = { ...(init && init.headers) };
+    if (credential.cookie !== void 0) headers.cookie = credential.cookie;
+    const res = await fetch(baseUrl() + path, { ...init, headers });
+    if (res.status === 401 && !retried) {
+      credential.discard();
+      credentialExchange = void 0;
+      await credentialReady();
+      return apiFetch(path, init, true);
+    }
+    return res;
+  }
+
+  /**
+   * Endpoint spelling each logical method is served under on this harness.
+   * Old builds register "session.create"; current builds register the typert
+   * spelling "session/create". The first successful call wins and is reused.
+   */
+  const wireEndpoints = new Map();
+
+  /** Payload envelope: current builds wrap method arguments in { args }. */
+  let wrapArgs = true;
+
+  /**
+   * Parameter name per method: the typert descriptor is stable per method but
+   * has changed between releases ("request" up to 0.2.1-alpha.4, "_request"
+   * from alpha.5), so it is negotiated once on the first descriptor error.
+   */
+  const wireParams = new Map();
+
+  /** One RPC attempt against one exact endpoint spelling and envelope. */
+  async function rpcOnce(method, endpoint, payload) {
+    const used = wireParams.has(method) ? wireParams.get(method) : "request";
+    const wrapped = used === null ? payload : { [used]: payload };
+    const res = await apiFetch("/api/" + endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "client-request",
+        rpcId: randomUUID(),
+        method: endpoint,
+        payload: wrapArgs === true ? { args: wrapped } : wrapped,
+      }),
+    });
+    const text = await res.text();
+    if (res.status === 404) return { missing: true };
+    const body = parseRpcBody(endpoint, res.status, text);
+    const result = body && body.result;
+    if (!result || !result.ok) return classifyRpcFailure(endpoint, body);
+    return { value: result.value, used };
+  }
+
+  /** A non-JSON body: the HTTP status is the only useful detail left. */
+  function parseRpcBody(endpoint, status, text) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(
+        "/api/" + endpoint + " returned HTTP " + status + ": " +
+          (text.trim().slice(0, 200) || "(empty body)"),
+      );
+    }
+  }
+
+  /**
+   * A rejected RPC, split into the two things the caller can act on:
+   *
+   *   {envelope} / {param} — a descriptor complaint we correct in place and retry;
+   *   a thrown Error        — a real failure, carrying the harness's own `code`
+   *                           (e.g. `session/not-found`) so a caller can tell
+   *                           "the session is gone" from "the channel is broken"
+   *                           without matching prose.
+   */
+  function classifyRpcFailure(endpoint, body) {
+    const result = body && body.result;
+    const error = result && result.error;
+    const message = error && error.message;
+    if (typeof message === "string") {
+      // Envelope rejected: the harness wants the bare payload, not {args}.
+      if (message.includes("plain-object args field")) return { envelope: "bare" };
+      // Param name rejected: "missing \"request\"" / "missing \"_request\"".
+      const miss = message.match(/missing\s+"([\w$]+)"/);
+      if (miss !== null) return { param: miss[1] };
+    }
+    const failure = new Error(message ? message : JSON.stringify(error || body || "rpc failed"));
+    if (typeof error?.code === "string" && error.code !== "") failure.code = error.code;
+    throw failure;
+  }
+
+  /** One harness RPC, always over this process's own /api surface. */
+  async function rpc(method, payload) {
+    const known = wireEndpoints.get(method);
+    const candidates =
+      known !== void 0
+        ? [known]
+        : method.includes(".")
+          ? [method, method.replaceAll(".", "/")]
+          : [method];
+    for (const endpoint of candidates) {
+      // A descriptor complaint is corrected in place and retried immediately;
+      // the per-endpoint cap (envelope flip + param fix + one spare) guarantees
+      // the loop terminates even if the harness keeps rejecting.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const outcome = await rpcOnce(method, endpoint, payload);
+        if (outcome.missing === true) break;
+        if (outcome.envelope !== void 0) {
+          wrapArgs = !wrapArgs;
+          continue;
+        }
+        if (outcome.param !== void 0) {
+          wireParams.set(method, outcome.param);
+          continue;
+        }
+        wireEndpoints.set(method, endpoint);
+        if (!wireParams.has(method)) wireParams.set(method, outcome.used);
+        return outcome.value;
+      }
+    }
+    // Not a business refusal: this harness serves no such endpoint (or rejects
+    // every payload envelope we know). Retrying cannot fix it, so the code says
+    // so rather than making the caller parse the message.
+    const missing = new Error(
+      "/api/" + candidates.join(" and ") + ": not found or unsupported payload envelope",
+    );
+    missing.code = CODE_ENDPOINT_UNAVAILABLE;
+    throw missing;
+  }
+
+  return { apiFetch, credentialReady, rpc };
+}

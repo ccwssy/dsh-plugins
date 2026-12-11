@@ -6,6 +6,51 @@ Version numbers follow the plugin's own `package.json`. Usage and install: [READ
 > **The entries between v0.2.15 and v0.6.10 were never translated** — for that range see the
 > Chinese [CHANGELOG.md](CHANGELOG.md), which is complete and authoritative.
 
+## v0.9.3
+
+**Internal-only split: the three oversized files (`index.js` / `a2a.js` / `a2a-tool.js`) are
+separated by responsibility into `lib/`. Zero behaviour change.**
+
+### Why
+
+`index.js` was 1648 lines and `a2a.js` 1138; the request `handler` scored 132 on cyclomatic
+complexity (threshold 15), `callPeer` 49 and `handleRpc` 30. Changing one route meant reading four
+hundred lines of handler first, and every Windows-side fix had to step around the systemd code.
+
+### What changed
+
+- New `lib/` modules (12, all imported by relative path; `exports` / `main` untouched):
+  `compare.js` (version parsing and the supported range), `status.js` (host dsh version probe),
+  `rpc.js` (this process's own /api channel), `apply-config.js` (route table and the ops escape
+  hatch), `session-ops.js` (workspace resolution, session liveness, history paging), `routes.js`
+  (the /x endpoint bodies), `a2a-mount.js` (the three A2A surfaces), `a2a-records.js` (record
+  parsing and JSON-RPC envelopes), `a2a-context.js` (contextId table), `a2a-card.js` (agent card
+  and task snapshot), `a2a-session.js` (continuation and creation), `a2a-poll.js` (turn polling and
+  push notifications).
+- `index.js` 1648 -> 628 lines, `a2a.js` 1138 -> 728 lines. `handler` is now
+  "two gates -> health -> dispatch -> 404".
+- Oversized functions were split along their existing branch families: `callPeer` 49 -> 8,
+  `handleRpc` 30 -> 7, `dispatch` 21 -> 9, `taskSnapshot` 17 -> 8, `detectDshVersion` 17 -> 8,
+  `resolveTurn` 21 -> 7, `normalizeRecord` 16 -> 8, `assistantText` 17 -> 6, `rpcOnce` 20 -> 8,
+  `compareVersions` 21 -> 6. Branch order, status codes and response fields are unchanged.
+- `files` in `package.json` gained `lib`: that list is an allowlist, so omitting it would mean
+  "runs from source, crashes once installed" — the same failure as v0.6.5 missing `platform/`.
+  No new `exports` entry; the external import surface is unchanged.
+- The `health` response literal stays in `index.js`: `transport.test.mjs` pins its source shape
+  (key names plus indentation), and moving it would leave that assertion without a target.
+
+### Verification
+
+- `node --test`: 8 suites, per-suite pass/fail counts identical to 0.9.2
+  (`platform/registry.test.mjs` fails on Windows because its fake fs matches on `/` while
+  `join()` produces `\\` — a platform issue that predates this change; the file was not touched).
+- `node packcheck.mjs` passes: 36 files packed (baseline 24 + 12 under `lib/`), `platform/` still 6.
+- No file exceeds 800 lines afterwards, and every added or moved function scores at most 15;
+  the above-threshold functions in `a2a-server.js`, `platform/registry.js` and `client.js` were
+  left as-is because those files are outside this change's allowed scope.
+
+> Split authored by 小鱼2.
+
 ## v0.9.2
 
 **Security fix: the `/x` content-type gate reads the media-type essence again (the same rule the A2A

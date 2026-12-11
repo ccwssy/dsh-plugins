@@ -127,11 +127,244 @@ function artifactText(artifacts) {
   return texts.join("").trim();
 }
 
+/** A2A 终态：只有这些状态才算「这一轮结束了」。 */
+const TERMINAL_STATES = new Set([
+  "TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED",
+  "completed", "failed", "canceled",
+]);
+
+/** 建请求：JSON-RPC 信封、参数、头（含 Bearer）。 */
+function buildPeerRequest(options, target) {
+  const requestId = "a2a-call-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+  const message = { role: "ROLE_USER", parts: [{ text: options.message }], messageId: requestId };
+  if (typeof options.contextId === "string" && options.contextId !== "") {
+    message.contextId = options.contextId;
+  }
+  const params = { message };
+  if (typeof options.cwd === "string" && options.cwd.trim() !== "") params.cwd = options.cwd.trim();
+
+  const headers = { "content-type": "application/json" };
+  if (target.token !== "") headers.authorization = "Bearer " + target.token;
+  return {
+    envelope: { jsonrpc: "2.0", id: requestId, method: "message/stream", params },
+    headers,
+    message,
+  };
+}
+
+/**
+ * 空闲超时控制器（2026-12-08 的判据，原样保留）。
+ *
+ * 旧的 AbortSignal.timeout(timeoutMs) 是**绝对 deadline**，不看数据是否还在
+ * 流动：对端正常处理 20 分钟也会在第 10 分钟被砍断，报「fetch failed」，而真相
+ * 是任务好好跑着（实测：对端 1415.6s 完成并写了 6385 字答复，连接早被我们自
+ * 己掐了）。现在只要还在收心跳就一直等 —— 「10 分钟没有任何字节」才叫失联。
+ *
+ * 前提是对端走 message/stream（SSE）：9901 每 5 秒发一行 keepalive 注释。
+ * message/send 是同步阻塞响应，没有保活可言，只能靠绝对 deadline。
+ */
+function createIdleController(timeoutMs, outerSignal) {
+  let idleTimer;
+  let fired = false;
+  const abort = new AbortController();
+  const touch = () => {
+    if (idleTimer !== void 0) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      fired = true;
+      abort.abort();
+    }, timeoutMs);
+  };
+  const clear = () => {
+    if (idleTimer !== void 0) clearTimeout(idleTimer);
+    idleTimer = void 0;
+  };
+  // 调用方的取消信号独立于空闲计时器。
+  const signals = [abort.signal];
+  if (outerSignal !== undefined) signals.push(outerSignal);
+  return {
+    signal: signals.length === 1 ? signals[0] : AbortSignal.any(signals),
+    touch,
+    clear,
+    fired: () => fired,
+  };
+}
+
+/** 把一段 parts 里的文本收集起来（空文本不算答复）。 */
+function pushPartTexts(parts, texts) {
+  if (!Array.isArray(parts)) return;
+  for (const part of parts) {
+    if (part && typeof part.text === "string" && part.text !== "") texts.push(part.text);
+  }
+}
+
+/** 正文片段：artifactUpdate.artifact.parts[] 与一次性给全 artifacts 的对端。 */
+function collectArtifactTexts(result, texts) {
+  const art = result.artifactUpdate && result.artifactUpdate.artifact;
+  if (art) pushPartTexts(art.parts, texts);
+  // 兼容：一次性给全 artifacts 的对端
+  if (Array.isArray(result.artifacts)) {
+    for (const a of result.artifacts) {
+      if (a) pushPartTexts(a.parts, texts);
+    }
+  }
+}
+
+/**
+ * 一行 SSE data 事件 → 终态结果（非终态返回 undefined，继续读）。
+ *
+ * 关键（2026-12-08 实测 9901 的真实事件序列）：终态**不是**单个 result 事件，
+ * 而是散在多个 statusUpdate/artifactUpdate 里：
+ *   result.task.status.state = SUBMITTED      ← 有 result，但非终态
+ *   result.statusUpdate.status.state = WORKING
+ *   keepalive
+ *   result.artifactUpdate.artifact.parts[].text = "OK"   ← 正文在这里
+ *   result.statusUpdate.status.state = COMPLETED         ← 这才算完
+ * 所以判据是「状态进终态」，不是「有 result 字段」—— 后者会让调用方在
+ * SUBMITTED 就返回一个空答复。
+ */
+function parseStreamEvent(payload, texts) {
+  const parsed = JSON.parse(payload);
+  if (parsed && parsed.error) return parsed;
+
+  const r = parsed && parsed.result;
+  if (!r) return void 0;
+
+  collectArtifactTexts(r, texts);
+
+  // 状态：从 statusUpdate.status 或 task.status 取
+  const st = (r.statusUpdate && r.statusUpdate.status)
+          || (r.task && r.task.status)
+          || (r.status && typeof r.status === "object" ? r.status : null);
+  const state = st && typeof st.state === "string" ? st.state : "";
+  if (!TERMINAL_STATES.has(state)) return void 0;   // 非终态，继续读
+
+  return {
+    jsonrpc: "2.0",
+    id: parsed.id,
+    result: {
+      status: { state },
+      artifacts: texts.length > 0 ? [{ parts: texts.map((t) => ({ text: t })) }] : [],
+    },
+  };
+}
+
+/** 一次响应 → { ok, status, body }。SSE 走流式读，其余退回同步体。 */
+async function readPeerAnswer(response, idle) {
+  if (!response.ok) {
+    return { body: await response.text(), ok: false, status: response.status };
+  }
+  const isStream = response.headers.get("content-type")?.includes("text/event-stream") && response.body;
+  if (!isStream) {
+    // 对端不支持 SSE，退回同步响应（老桥/老 Hermes 兼容）。
+    return { body: await response.text(), ok: true, status: response.status };
+  }
+  const texts = [];
+  const result = await readSse(response.body, {
+    onActivity: idle.touch,
+    parse: (payload) => parseStreamEvent(payload, texts),
+  });
+  idle.clear();
+  if (result === void 0) {
+    throw new Error("SSE 流结束但没有任何终态事件（result/error），对端可能异常关闭");
+  }
+  return { body: JSON.stringify(result), ok: true, status: response.status };
+}
+
+/** 传输层失败：超时与「到不了」必须说清楚是哪一种。 */
+function peerTransportError(peer, target, timeoutMs, idle, error) {
+  const message = String((error && error.message) || error);
+  const timedOut = idle.fired()
+    || (error && error.name === "TimeoutError")
+    || message.toLowerCase().includes("timeout");
+  return new Error(
+    'A2A peer "' + String(peer) + '" at ' + target.url + " " +
+      (timedOut
+        ? "idle for " + String(timeoutMs) + " ms with no data or keepalive"
+        : "could not be reached") +
+      ": " + message,
+  );
+}
+
+function peerStatusError(peer, status, body) {
+  return new Error(
+    'A2A peer "' + String(peer) + '" answered HTTP ' + String(status) + ": " +
+      String(body ?? "").slice(0, ERROR_BODY_CHARS),
+  );
+}
+
+function parsePeerJson(peer, body) {
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new Error(
+      'A2A peer "' + String(peer) + '" returned a non-JSON body: ' +
+        String(body ?? "").slice(0, ERROR_BODY_CHARS),
+    );
+  }
+}
+
+function assertNoRpcError(peer, parsed) {
+  if (parsed && parsed.error !== void 0 && parsed.error !== null) {
+    const error = parsed.error;
+    throw new Error(
+      'A2A peer "' + String(peer) + '" returned JSON-RPC error ' + String(error.code) + ": " +
+        String(error.message ?? JSON.stringify(error)).slice(0, ERROR_BODY_CHARS),
+    );
+  }
+}
+
+/**
+ * 对端答复 → 本工具的返回值。
+ *
+ * sessionId/cwd/turn 是对端在 A2A 协议之上自己加的（0.6.6 把它们放在 result
+ * 上，让调用方能定位并续轮）。这里丢掉它们，就等于让这个修复对唯一在用的消费
+ * 者 —— agent 工具 —— 不可达。缺失就保持缺失：绝不编空字符串，否则调用方会去
+ * 「续」一个不存在的会话。
+ */
+function locatedFields(result) {
+  const located = {};
+  if (typeof result.sessionId === "string" && result.sessionId !== "") located.sessionId = result.sessionId;
+  if (typeof result.cwd === "string" && result.cwd !== "") located.cwd = result.cwd;
+  if (typeof result.turn === "number" && Number.isFinite(result.turn)) located.turn = result.turn;
+  return located;
+}
+
+function logAnswer(options, result, state, text, located) {
+  const logger = options.logger;
+  if (typeof logger?.log !== "function") return;
+  logger.log(
+    "dsh-web-submit a2a_call: peer=" + options.peer + " task=" + String(result.id ?? "(none)") +
+      " state=" + (state || "(none)") + " chars=" + String(text.length) +
+      " sess=" + String(located.sessionId ?? "-"),
+  );
+}
+
+function extractAnswer(options, parsed, message) {
+  const result = parsed && parsed.result ? parsed.result : {};
+  const status = result.status && typeof result.status === "object" ? result.status : {};
+  const state = typeof status.state === "string" ? status.state : "";
+  const text = artifactText(result.artifacts);
+  const contextId = typeof result.contextId === "string" ? result.contextId : (message.contextId ?? "");
+  const located = locatedFields(result);
+  logAnswer(options, result, state, text, located);
+  return {
+    text,
+    state,
+    taskId: typeof result.id === "string" ? result.id : "",
+    contextId,
+    ...located,
+  };
+}
+
 /**
  * Send one `message/send` to a peer and return its answer.
  *
  * Exported (and dependency-injectable) so the assertion table can exercise the
  * real HTTP round trip without a live dsh host.
+ *
+ * 0.9.3：本体只剩编排（建请求 → 带空闲超时发 → 读答复 → 解包 → 报错归类），
+ * 各步分别是 buildPeerRequest / createIdleController / readPeerAnswer /
+ * parsePeerJson / assertNoRpcError / extractAnswer。
  *
  * @param options.peer      Peer name from `config.a2aPeers`.
  * @param options.message   Prompt text.
@@ -148,205 +381,30 @@ export async function callPeer(options) {
   const { config, logger } = options;
   const timeoutMs = Number(config?.a2aPeerTimeoutMs ?? DEFAULT_PEER_TIMEOUT_MS) || DEFAULT_PEER_TIMEOUT_MS;
   const target = resolvePeer(config, options.peer, options.io);
+  const request = buildPeerRequest(options, target);
+  const idle = createIdleController(timeoutMs, options.signal);
 
-  const requestId = "a2a-call-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
-  const message = { role: "ROLE_USER", parts: [{ text: options.message }], messageId: requestId };
-  if (typeof options.contextId === "string" && options.contextId !== "") {
-    message.contextId = options.contextId;
-  }
-  const params = { message };
-  if (typeof options.cwd === "string" && options.cwd.trim() !== "") params.cwd = options.cwd.trim();
-
-  const headers = { "content-type": "application/json" };
-  if (target.token !== "") headers.authorization = "Bearer " + target.token;
-
-  // ── 为什么不用固定超时（2026-12-08）──────────────────────────────────────
-  // 旧实现 AbortSignal.timeout(timeoutMs) 是**绝对 deadline**，不看数据是否
-  // 还在流动。对端正常处理 20 分钟也会在第 10 分钟被砍断，报「fetch failed」，
-  // 而真相是任务好好跑着（实测：对端 1415.6s 完成并写了 6385 字答复，
-  // 连接早被我们自己掐了）。
-  //
-  // 改为**空闲超时**（idle timeout）：只要还在收心跳就一直等。语义变成
-  // 「10 分钟没有任何字节」才叫失联 —— 这才是超时该表达的意思。
-  //
-  // 前提是对端走 message/stream（SSE）：9901 每 5 秒发一行 `: keepalive`。
-  // message/send 是同步阻塞响应，没有保活可言，只能靠绝对 deadline。
-  let response;
-  let body;
-  let idleTimer;
-  let idleFired = false;
-  const abort = new AbortController();
-  const touch = () => {
-    if (idleTimer !== void 0) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      idleFired = true;
-      abort.abort();
-    }, timeoutMs);
-  };
-
-  // 调用方的取消信号独立于空闲计时器。
-  const signals = [abort.signal];
-  if (options.signal !== undefined) signals.push(options.signal);
-  const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
-
+  let answer;
   try {
-    touch();
-    response = await fetch(target.url, {
+    idle.touch();
+    const response = await fetch(target.url, {
       method: "POST",
-      headers: { ...headers, accept: "text/event-stream, application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method: "message/stream", params }),
-      signal,
+      headers: { ...request.headers, accept: "text/event-stream, application/json" },
+      body: JSON.stringify(request.envelope),
+      signal: idle.signal,
     });
-
-    if (!response.ok) {
-      body = await response.text();
-    } else if (response.headers.get("content-type")?.includes("text/event-stream")
-               && response.body) {
-      // SSE：逐行读，心跳行（`: keepalive`）只重置空闲计时器，不产出结果。
-      //
-      // 关键（2026-12-08 实测 9901 的真实事件序列）：终态**不是**单个 result
-      // 事件，而是散在多个 statusUpdate/artifactUpdate 里：
-      //   result.task.status.state = SUBMITTED      ← 有 result，但非终态
-      //   result.statusUpdate.status.state = WORKING
-      //   : keepalive
-      //   result.artifactUpdate.artifact.parts[].text = "OK"   ← 正文在这里
-      //   result.statusUpdate.status.state = COMPLETED         ← 这才算完
-      //   : done
-      // 所以判据是「状态进终态」，不是「有 result 字段」—— 后者会让调用方
-      // 在 SUBMITTED 就返回一个空答复。
-      const TERMINAL = new Set([
-        "TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED",
-        "completed", "failed", "canceled",
-      ]);
-      const texts = [];
-      const result = await readSse(response.body, {
-        onActivity: touch,
-        parse: (payload) => {
-          const parsed = JSON.parse(payload);
-          if (parsed && parsed.error) return parsed;
-
-          const r = parsed && parsed.result;
-          if (!r) return void 0;
-
-          // 正文：artifactUpdate.artifact.parts[].text
-          const art = r.artifactUpdate && r.artifactUpdate.artifact;
-          if (art && Array.isArray(art.parts)) {
-            for (const p of art.parts) {
-              if (p && typeof p.text === "string" && p.text !== "") texts.push(p.text);
-            }
-          }
-          // 兼容：一次性给全 artifacts 的对端
-          if (Array.isArray(r.artifacts)) {
-            for (const a of r.artifacts) {
-              if (a && Array.isArray(a.parts)) {
-                for (const p of a.parts) {
-                  if (p && typeof p.text === "string" && p.text !== "") texts.push(p.text);
-                }
-              }
-            }
-          }
-
-          // 状态：从 statusUpdate.status 或 task.status 取
-          const st = (r.statusUpdate && r.statusUpdate.status)
-                  || (r.task && r.task.status)
-                  || (r.status && typeof r.status === "object" ? r.status : null);
-          const state = st && typeof st.state === "string" ? st.state : "";
-          if (!TERMINAL.has(state)) return void 0;   // 非终态，继续读
-
-          return {
-            jsonrpc: "2.0",
-            id: parsed.id,
-            result: {
-              status: { state },
-              artifacts: texts.length > 0 ? [{ parts: texts.map((t) => ({ text: t })) }] : [],
-            },
-          };
-        },
-      });
-      clearTimeout(idleTimer);
-      idleTimer = void 0;
-      if (result !== void 0) {
-        body = JSON.stringify(result);
-        response = { ok: true, status: response.status, headers: response.headers };
-      } else {
-        throw new Error("SSE 流结束但没有任何终态事件（result/error），对端可能异常关闭");
-      }
-    } else {
-      // 对端不支持 SSE，退回同步响应（老桥/老 Hermes 兼容）。
-      body = await response.text();
-    }
+    answer = await readPeerAnswer(response, idle);
   } catch (error) {
-    if (idleTimer !== void 0) clearTimeout(idleTimer);
-    const message = String((error && error.message) || error);
-    const timedOut = idleFired
-      || (error && error.name === "TimeoutError")
-      || message.toLowerCase().includes("timeout");
-    throw new Error(
-      'A2A peer "' + options.peer + '" at ' + target.url + " " +
-        (timedOut
-          ? "idle for " + String(timeoutMs) + " ms with no data or keepalive"
-          : "could not be reached") +
-        ": " + message,
-    );
+    throw peerTransportError(options.peer, target, timeoutMs, idle, error);
   } finally {
-    if (idleTimer !== void 0) clearTimeout(idleTimer);
+    idle.clear();
   }
 
-  if (!response.ok) {
-    throw new Error(
-      'A2A peer "' + options.peer + '" answered HTTP ' + String(response.status) + ": " +
-        String(body ?? "").slice(0, ERROR_BODY_CHARS),
-    );
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    throw new Error(
-      'A2A peer "' + options.peer + '" returned a non-JSON body: ' +
-        String(body ?? "").slice(0, ERROR_BODY_CHARS),
-    );
-  }
-
-  if (parsed && parsed.error !== void 0 && parsed.error !== null) {
-    const error = parsed.error;
-    throw new Error(
-      'A2A peer "' + options.peer + '" returned JSON-RPC error ' + String(error.code) + ": " +
-        String(error.message ?? JSON.stringify(error)).slice(0, ERROR_BODY_CHARS),
-    );
-  }
-
-  const result = parsed && parsed.result ? parsed.result : {};
-  const status = result.status && typeof result.status === "object" ? result.status : {};
-  const state = typeof status.state === "string" ? status.state : "";
-  const text = artifactText(result.artifacts);
-  const contextId = typeof result.contextId === "string" ? result.contextId : (message.contextId ?? "");
-
-  // `sessionId`/`cwd`/`turn` are the peer's own additions on top of the A2A
-  // protocol (0.6.6 put them on `result` so a caller could locate the session
-  // and continue it). Dropping them here made that fix unreachable from the one
-  // consumer that matters — the agent tool. Absent stays absent: never invent an
-  // empty string, because a caller would then "continue" a nonexistent session.
-  const located = {};
-  if (typeof result.sessionId === "string" && result.sessionId !== "") located.sessionId = result.sessionId;
-  if (typeof result.cwd === "string" && result.cwd !== "") located.cwd = result.cwd;
-  if (typeof result.turn === "number" && Number.isFinite(result.turn)) located.turn = result.turn;
-
-  if (typeof logger?.log === "function") {
-    logger.log(
-      "dsh-web-submit a2a_call: peer=" + options.peer + " task=" + String(result.id ?? "(none)") +
-        " state=" + (state || "(none)") + " chars=" + String(text.length) +
-        " sess=" + String(located.sessionId ?? "-"),
-    );
-  }
-  return {
-    text,
-    state,
-    taskId: typeof result.id === "string" ? result.id : "",
-    contextId,
-    ...located,
-  };
+  // 以下都在「传输层已成功」之后，错误不再被包成 "could not be reached"。
+  if (!answer.ok) throw peerStatusError(options.peer, answer.status, answer.body);
+  const parsed = parsePeerJson(options.peer, answer.body);
+  assertNoRpcError(options.peer, parsed);
+  return extractAnswer(options, parsed, request.message);
 }
 
 /** The registration definition handed to `ctx.tools.register`. */

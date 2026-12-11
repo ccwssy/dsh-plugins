@@ -3,6 +3,47 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.9.3
+
+**纯内部拆分：`index.js` / `a2a.js` / `a2a-tool.js` 三个巨型文件按职责拆到 `lib/`，行为零变化。**
+
+### 为什么
+
+`index.js` 1648 行、`a2a.js` 1138 行；`handler` 圈复杂度 132（阈值 15）、`a2a-tool.js` 的
+`callPeer` 49、`a2a.js` 的 `handleRpc` 30。改一条路由要先读完四百行 handler，
+每次 Windows 侧的修复都得先绕过 systemd 代码。这不是功能缺陷，是维护成本的复利。
+
+### 改法
+
+- 新增 `lib/`（12 个模块，全部相对路径 import，`exports` / `main` 一字未改）：
+  `compare.js`（版本解析与兼容区间）、`status.js`（宿主 dsh 版本探测）、
+  `rpc.js`（本进程的 /api 通道）、`apply-config.js`（路由表与运维逃生开关）、
+  `session-ops.js`（工作区解析 / 会话探活 / 历史分页）、`routes.js`（/x 各端点处理体）、
+  `a2a-mount.js`（A2A 三个面的装配）、`a2a-records.js`（记录解析与 JSON-RPC 信封）、
+  `a2a-context.js`（contextId 表）、`a2a-card.js`（Agent Card 与任务快照）、
+  `a2a-session.js`（续轮判定与新建）、`a2a-poll.js`（轮询与推送通知）。
+- `index.js` 1648 → 628 行，`a2a.js` 1138 → 728 行。`handler` 退化为
+  「两道门 → health → 分派 → 404」。
+- 超大函数按分支族提为具名函数：`callPeer` 49 → 8、`handleRpc` 30 → 7、`dispatch` 21 → 9、
+  `taskSnapshot` 17 → 8、`detectDshVersion` 17 → 8、`resolveTurn` 21 → 7、
+  `normalizeRecord` 16 → 8、`assistantText` 17 → 6、`rpcOnce` 20 → 8、
+  `compareVersions` 21 → 6。分支顺序、状态码、响应体字段一个都没动。
+- `package.json` 的 `files` 追加 `lib`：`files` 是白名单，不追加就是「源码能跑、装完就崩」
+  —— 与 v0.6.5 缺 `platform/` 同型的事故。`exports` 没有新增入口，外部导入面不变。
+- `health` 的响应字面量仍留在 `index.js`：`transport.test.mjs` 按源码形状（键名 + 缩进）
+  锁定它，搬走会让那条回归网失去靶子。
+
+### 验证
+
+- `node --test`：8 个套件，每个套件内部的通过/失败计数与 0.9.2 逐项相同
+  （`platform/registry.test.mjs` 在 Windows 上因假 fs 按 `/` 匹配、`join()` 产出 `\\` 而失败，
+  是 0.9.2 就有的平台问题，本次一行未碰该文件）。
+- `node packcheck.mjs` 通过：包内 36 个文件（基线 24 + `lib/` 12），`platform/` 仍 6 个。
+- 拆分后无文件超过 800 行，新增/搬出的函数圈复杂度均不超过 15；`a2a-server.js` /
+  `platform/registry.js` / `client.js` 不在本次允许改动范围内，其超阈函数原样保留。
+
+> 拆分落笔：小鱼2。
+
 ## v0.9.2
 
 **安全修复：`/x` 面的 content-type 判据改回读 media-type essence（与 A2A 监听同口径）；三个同名守卫函数收敛为一份实现。**
