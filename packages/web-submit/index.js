@@ -44,6 +44,7 @@ import { APPROVALS_SERVICE_NAME, createApprovalsHost } from "./approvals-host.js
 import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { guardStateChangingRequest, isLoopbackHost } from "./security-gates.js";
 
 export const name = "dsh-web-submit";
 
@@ -407,29 +408,13 @@ export {
 /**
  * Exported so the A2A surface applies the exact same loopback rule (R8).
  *
- * `new URL("http://[::1]:3080").hostname` is `"[::1]"` — the brackets are part
- * of the WHATWG serialization — so comparing against a bare `"::1"` never
- * matched and an IPv6 loopback visit was 403'd. Both spellings are accepted,
- * and IPv4-mapped `::ffff:127.0.0.1` counts as loopback too.
+ * The rule itself lives in `security-gates.js` — one implementation for the host
+ * mount and the standalone listener. `new URL("http://[::1]:3080").hostname` is
+ * `"[::1]"` (the brackets are part of the WHATWG serialization), so a bare
+ * `"::1"` comparison never matched and an IPv6 loopback visit was 403'd; both
+ * spellings are accepted there.
  */
-export function isLoopbackHost(host) {
-  if (!host) return false;
-  let name;
-  try {
-    name = new URL("http://" + host).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  if (name.startsWith("[") && name.endsWith("]")) name = name.slice(1, -1);
-  return (
-    name === "127.0.0.1" ||
-    name === "localhost" ||
-    name === "::1" ||
-    name === "::ffff:127.0.0.1" ||
-    // The WHATWG URL parser normalizes IPv4-mapped IPv6 to hex groups.
-    name === "::ffff:7f00:1"
-  );
-}
+export { isLoopbackHost };
 
 /**
  * Reject a state-changing request that a browser could have forged.
@@ -439,41 +424,17 @@ export function isLoopbackHost(host) {
  * request*, so the browser sends it without a preflight and only withholds the
  * response. The request still lands, and `POST /x/headless` with
  * `permission: danger-full-access` is local code execution. Measured before the
- * fix: `content-type: text/plain` with `Origin: https://evil.example` reached
- * the handler.
+ * fix (2026-12-04): `content-type: text/plain` with `Origin: https://evil.example`
+ * reached the handler.
  *
- * Two independent gates, both cheap:
- *   - a JSON content type, which a simple request cannot produce;
- *   - an `Origin`/`Sec-Fetch-Site` check, which refuses the cross-site case by
- *     identity rather than by header shape.
+ * The gates themselves live in `security-gates.js` — the same ones the standalone
+ * A2A listener applies, so the two surfaces cannot drift apart again.
  *
  * @param req - the incoming request.
  * @returns `undefined` when allowed, else the HTTP status and message to send.
  */
 export function rejectForeignRequest(req) {
-  const method = String(req.method ?? "").toUpperCase();
-  const origin = req.headers.origin;
-  if (typeof origin === "string" && origin !== "") {
-    // "null" is what a sandboxed iframe or a file:// page sends.
-    let host = "";
-    try {
-      host = new URL(origin).host;
-    } catch {
-      return { status: 403, error: "cross-origin request refused" };
-    }
-    if (!isLoopbackHost(host)) return { status: 403, error: "cross-origin request refused" };
-  }
-  const site = req.headers["sec-fetch-site"];
-  if (typeof site === "string" && site !== "" && site !== "same-origin" && site !== "none") {
-    return { status: 403, error: "cross-site request refused" };
-  }
-  if (method === "POST" || method === "PUT" || method === "PATCH") {
-    const type = String(req.headers["content-type"] ?? "").toLowerCase();
-    if (!type.includes("application/json")) {
-      return { status: 415, error: "content-type must be application/json" };
-    }
-  }
-  return void 0;
+  return guardStateChangingRequest(req.headers, req.method);
 }
 
 /** Exported so the A2A surface reads bodies with the same limits and errors. */

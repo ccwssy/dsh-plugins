@@ -23,19 +23,9 @@ import {
   isLoopbackHost as a2aIsLoopbackHost,
   rejectForgedRequest,
 } from "./a2a-server.js";
+import { createRunner } from "./helpers.mjs";
 
-let pass = 0;
-let fail = 0;
-function t(label, fn) {
-  try {
-    fn();
-    pass++;
-    console.log("PASS " + label);
-  } catch (err) {
-    fail++;
-    console.log("FAIL " + label + " → " + err.message);
-  }
-}
+const { t, finish } = createRunner();
 
 /** Minimal request stand-in; only the fields the gate reads. */
 function req(fields = {}) {
@@ -321,12 +311,31 @@ t("一致性：/x 与 A2A 监听对同一批请求给出同样的判决", () => 
   }
 });
 
-// 两份实现在「参数里塞 json」这一族上**刻意不同**：a2a 侧按 essence 判，
-// /x 侧仍是子串判。这条断言把这个差异钉住 —— 差异是已知且已记录的
-// （需求单 §2 明确本轮不改 /x），不是漂移；将来谁改了 /x 会立刻在这里红。
-t("已知差异：参数里塞 application/json 时 a2a 更严（/x 仍放行）", () => {
+// 0.9.2 安全修复（R1）：/x 侧的 content-type 判据原先读**原始头**
+// （`String(...).toLowerCase().includes("application/json")`），而浏览器判
+// CORS「简单请求」只看第一个分号之前的 essence。于是
+// `content-type: text/plain; x="application/json"` 在浏览器眼里是 text/plain
+// （免预检，跨站页面直接发得出去），在旧代码眼里却是 JSON（放行）。
+// `POST /x/headless` 配 `permission: danger-full-access` 就是本机代码执行。
+// 这条断言要求**两条守卫**给出同一个 415，口径统一才算修好。
+t("CSRF 回归：参数里塞 application/json 的伪装类型，两条守卫都判非 JSON（415）", () => {
+  for (const type of [
+    'text/plain; x="application/json"',
+    'text/plain; charset="application/json"',
+    'application/x-www-form-urlencoded; x="application/json"',
+  ]) {
+    const fields = { headers: { "content-type": type } };
+    assert.equal(rejectForeignRequest(req(fields))?.status, 415, "/x 守卫必须拒：" + type);
+    assert.equal(rejectForgedRequest(req(fields))?.status, 415, "A2A 守卫必须拒：" + type);
+  }
+});
+
+// 这一族曾经是**刻意保留的差异**（a2a 按 essence 判、/x 仍按子串判），
+// 0.9.2 把 /x 修到同口径后差异消失，断言随之改成「同判」。
+// 判据没有放宽：这条从「a2a 更严」收紧成「两边都拒」。
+t("两处同判：参数里塞 application/json 时都拒（0.9.2 起没有已知差异）", () => {
   const fields = { headers: { "content-type": 'text/plain; charset="application/json"' } };
-  assert.equal(rejectForeignRequest(req(fields)), undefined, "/x 侧本轮不改，仍放行");
+  assert.equal(rejectForeignRequest(req(fields))?.status, 415, "/x 侧必须拒");
   assert.equal(rejectForgedRequest(req(fields))?.status, 415, "a2a 侧必须拒");
 });
 
@@ -337,6 +346,4 @@ t("一致性：两处回环判定同判（同一批 host 字符串）", () => {
   }
 });
 
-console.log("");
-console.log(`${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+finish();

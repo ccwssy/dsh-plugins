@@ -27,6 +27,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { normalizePrefix } from "./security-gates.js";
 
 /** JSON-RPC / A2A error codes used by this surface. */
 export const ERROR_METHOD_NOT_FOUND = -32601;
@@ -474,12 +475,6 @@ function sleep(ms) {
 function resolve(value, fallback) {
   const resolved = typeof value === "function" ? value() : value;
   return resolved === void 0 || resolved === null || resolved === "" ? fallback : resolved;
-}
-
-function normalizePrefix(prefix) {
-  const value = String(prefix ?? "/a2a").trim();
-  if (value === "" || value === "/") return "/a2a";
-  return (value.startsWith("/") ? value : "/" + value).replace(/\/+$/, "");
 }
 
 /**

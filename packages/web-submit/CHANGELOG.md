@@ -3,6 +3,52 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.9.2
+
+**安全修复：`/x` 面的 content-type 判据改回读 media-type essence（与 A2A 监听同口径）；三个同名守卫函数收敛为一份实现。**
+
+### 为什么
+
+`POST /x/headless` 的伪造请求闸原先用
+`String(...).toLowerCase().includes("application/json")` 判类型 —— 读的是**原始头**。
+浏览器判「这是不是 CORS 简单请求」只看第一个分号之前的 essence，于是
+`content-type: text/plain; x="application/json"` 在浏览器眼里仍是 `text/plain`：
+免预检，跨站页面直接发得出去；而旧代码因为头里含 JSON 字样就放行。
+`POST /x/headless` 配 `permission: danger-full-access` 就是本机代码执行。
+A2A 监听侧在 0.6.10 就已改成读 essence，`/x` 侧没跟上，两侧从此漂移 ——
+`security.test.mjs` 当时只能用一条「已知差异」断言把漂移钉住，而不是消掉它。
+
+根因是复制：`isLoopbackHost`、`content-type` 判据、`normalizePrefix`、CSRF 守卫本体
+在 `index.js` / `a2a-server.js` / `a2a.js` 里各有一份，`drift-audit` 报的
+12 条 duplication 中有 3 条正是这些副本。
+
+### 改法
+
+- 新增 `security-gates.js`（叶子模块，不 import 任何东西，因此两个消费方都不成环）：
+  `isLoopbackHost`、`contentTypeEssence`、`isJsonContentType`、`normalizePrefix`、
+  `guardStateChangingRequest(headers, method)`。`index.js` / `a2a-server.js` / `a2a.js`
+  改为 import；原有导出名保留 —— `isLoopbackHost` 仍从 `./index.js` 取，
+  `./a2a-server` 仍导出 `isLoopbackHost` / `contentTypeEssence` / `isJsonContentType`，
+  `rejectForeignRequest` / `rejectForgedRequest` 变成薄委托（调用点一个没改）。
+  不选「`a2a-server.js` 反向 import `index.js`」的理由：那是环，`index.js` 已经 import 了它。
+- `/x` 侧的 content-type 判定改走 `isJsonContentType`（essence 口径），
+  于是 `content-type: text/plain; x="application/json"` 现在回 **415**，
+  与 A2A 监听一字不差。
+- 测试公共骨架抽到包根 `helpers.mjs`：记分器、假 A2A deps、HTTP 往返、监听绑定等待。
+  8 个套件的断言一条未删，`N passed` 与改动前逐个相同（`security.test.mjs` 除外，见下）；
+  假 deps 里抄的那份 `readBody` 改成直接复用 `index.js` 的真实现。
+- `security.test.mjs` 新增一条回归用例（三种伪装类型 × 两条守卫路径都判 415），
+  并把原来的「已知差异：a2a 更严、/x 仍放行」收紧成「两处同判」。
+- `packages/agent-preset/scripts/tool-cost-audit.py` 删掉未使用的 `import sys`（ruff F401）。
+
+`drift-audit --only dup` 的 duplication 由 12 条降到 **0** 条。
+
+### 未变
+
+对外契约除上面那条 415 判定外零改动：路由、响应体、状态码、鉴权顺序（401 先判）、
+GET 不要求 content-type、跨机无 Origin 调用方、`application/json; charset=utf-8` 的放行，
+以及 `/approvals` 的挂载/摘下语义，全部照旧。`dsh-web.service` 未被重启。
+
 ## v0.9.1
 
 **修复 Windows 桌面版重启的三个连带现象：可见 CMD 窗口、该窗口不消失、关掉它连桌面壳一起关闭。**

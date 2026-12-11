@@ -30,31 +30,9 @@ import {
   readVolatile,
   satisfiesDsh,
 } from "./index.js";
+import { createRunner } from "./helpers.mjs";
 
-let pass = 0;
-let fail = 0;
-function t(label, fn) {
-  try {
-    fn();
-    pass++;
-    console.log("PASS " + label);
-  } catch (err) {
-    fail++;
-    console.log("FAIL " + label + " → " + err.message);
-  }
-}
-
-/** The same runner for the two assertions that must read a file. */
-async function tAsync(label, fn) {
-  try {
-    await fn();
-    pass++;
-    console.log("PASS " + label);
-  } catch (err) {
-    fail++;
-    console.log("FAIL " + label + " → " + err.message);
-  }
-}
+const { t, finish } = createRunner();
 
 /** The plugin source, read once: several assertions below pin its shape. */
 const SOURCE = readFileSync(new URL("./index.js", import.meta.url), "utf8");
@@ -244,6 +222,4 @@ t("支持范围常量未被本次改动改动", () => {
   assert.equal(satisfiesDsh("0.3.0"), false);
 });
 
-console.log("");
-console.log(`${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+finish();

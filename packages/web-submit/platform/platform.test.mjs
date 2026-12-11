@@ -15,19 +15,9 @@ import { dirname, join } from "node:path";
 import { restartSupervision, restartSpawnOptions, spawnDesktopRestart } from "./index.js";
 import { serviceUnit } from "./systemd.js";
 import { desktopShellExe } from "./windows.js";
+import { createRunner } from "../helpers.mjs";
 
-let pass = 0;
-let fail = 0;
-function t(label, fn) {
-  try {
-    fn();
-    pass++;
-    console.log("PASS " + label);
-  } catch (err) {
-    fail++;
-    console.log("FAIL " + label + " → " + err.message);
-  }
-}
+const { t, state } = createRunner();
 
 // ── systemd 判定 ───────────────────────────────────────────────
 t("非 linux 一律无 unit", () => {
@@ -304,17 +294,6 @@ function waitForExit(child, timeoutMs) {
   });
 }
 
-async function ta(label, fn) {
-  try {
-    await fn();
-    pass++;
-    console.log("PASS " + label);
-  } catch (err) {
-    fail++;
-    console.log("FAIL " + label + " → " + err.message);
-  }
-}
-
 // 采一轮「期间新出现的可见窗口」，返回 [{pid, cls}]。
 // 控制台窗口的类名固定为 ConsoleWindowClass / CASCADIA_HOSTING_WINDOW_CLASS。
 const CONSOLE_WINDOW_CLASSES = ["consolewindowclass", "cascadia_hosting_window_class"];
@@ -462,9 +441,9 @@ if (process.platform !== "win32" || STUB === void 0) {
   console.log("");
   console.log("SKIP 替身链路断言：需要 win32 + DSH_WEB_SUBMIT_RESTART_STUB=<替身 exe 路径>");
 } else {
-  await ta("替身链路：scheduled 成功 / 新壳无控制台 / 父不是控制台宿主 / 10s 后仍存活 / 无残留", stubChainAssertions);
+  await t("替身链路：scheduled 成功 / 新壳无控制台 / 父不是控制台宿主 / 10s 后仍存活 / 无残留", stubChainAssertions);
 }
 
 console.log("");
-console.log(`${pass}/${pass + fail} PASS` + (fail === 0 ? "" : `, ${fail} FAILED`));
-process.exit(fail === 0 ? 0 : 1);
+console.log(`${state.pass}/${state.pass + state.fail} PASS` + (state.fail === 0 ? "" : `, ${state.fail} FAILED`));
+process.exit(state.fail === 0 ? 0 : 1);

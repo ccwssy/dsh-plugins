@@ -42,11 +42,9 @@
  * an unauthenticated caller, but it cannot stop a *browser* — a page the
  * operator happens to visit can send a cross-site `text/plain` POST, which is a
  * CORS simple request and therefore arrives with no preflight and no token the
- * page could have known. Same reasoning as `rejectForeignRequest` in `index.js`;
- * see that function's note. The rules are duplicated here on purpose instead of
- * being imported, because `index.js` already imports THIS module — importing
- * back would create a cycle for one predicate. `security.test.mjs` pins the two
- * implementations against each other so they cannot drift apart.
+ * page could have known. Same gate as `rejectForeignRequest` in `index.js`: the
+ * body lives once in `security-gates.js` (a leaf module, so importing it from
+ * here creates no cycle) and this file only names it.
  *
  * @author 维护者
  * @author 小鱼
@@ -55,6 +53,17 @@ import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { mountA2A, pluginVersion } from "./a2a.js";
 import { isApprovalsHealthPath, isApprovalsPath } from "./approvals-host.js";
+import {
+  contentTypeEssence,
+  guardStateChangingRequest,
+  isJsonContentType,
+  isLoopbackHost,
+  normalizePrefix,
+} from "./security-gates.js";
+
+// 判据本体在 security-gates.js（叶子模块，无环）；本文件继续导出这几个名字，
+// 因为 `./a2a-server` 是 package.json 里的公开子路径。
+export { contentTypeEssence, isJsonContentType, isLoopbackHost };
 
 /** Path the health route answers on, relative to the A2A prefix. */
 const HEALTH_PATH = "health";
@@ -128,139 +137,21 @@ export function authorizeRequest(headers, expected) {
 }
 
 /**
- * Is `host` (a `host:port` value, or a bare hostname) a loopback address?
- *
- * Same rule as `isLoopbackHost` in `index.js`, duplicated here for the cycle
- * reason given in the file header. Includes the bracketed IPv6 form, because
- * `new URL("http://[::1]:3080").hostname` keeps the brackets and a bare `"::1"`
- * comparison never matched it (measured 2026-12-03, defect ⑥ of 0.6.8).
- *
- * @param host - a value taken from a Host header or an Origin URL.
- * @returns true only for a loopback spelling.
- */
-export function isLoopbackHost(host) {
-  if (!host) return false;
-  let name;
-  try {
-    name = new URL("http://" + host).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  if (name.startsWith("[") && name.endsWith("]")) name = name.slice(1, -1);
-  return (
-    name === "127.0.0.1" ||
-    name === "localhost" ||
-    name === "::1" ||
-    name === "::ffff:127.0.0.1" ||
-    // The WHATWG URL parser normalizes IPv4-mapped IPv6 to hex groups.
-    name === "::ffff:7f00:1"
-  );
-}
-
-/**
- * The "essence" of a `Content-Type` header: everything before the first `;`.
- *
- * This is the value the CORS protocol uses to decide whether a request is a
- * *simple* one, so it — not the raw header — is what a CSRF gate must read.
- * `text/plain; charset="application/json"` is a `text/plain` request to every
- * browser: no preflight, and the attacker-supplied parameter is irrelevant.
- *
- * @param value - a raw `Content-Type` header value.
- * @returns the trimmed, lower-cased essence (`""` when the header is absent).
- */
-export function contentTypeEssence(value) {
-  const raw = String(value ?? "");
-  const semi = raw.indexOf(";");
-  return (semi < 0 ? raw : raw.slice(0, semi)).trim().toLowerCase();
-}
-
-/**
- * Is this `Content-Type` `application/json` (parameters allowed)?
- *
- * Reads the essence rather than the raw header. A substring test would accept
- * `text/plain; x="application/json"`, whose essence is a CORS *simple* type and
- * which therefore arrives with no preflight — that spelling was allowed by the
- * old `includes()` check (measured 2026-12-04). Parameters such as
- * `; charset=utf-8` stay legal because they follow the first `;`.
- *
- * Deliberately NOT accepting the RFC 6839 `+json` suffix
- * (`application/json-patch+json`, …): requirement A-1 says "not
- * `application/json` → 415", every caller in this repo sends plain
- * `application/json`, and each extra accepted spelling is one more place this
- * predicate can drift from `rejectForeignRequest` in index.js.
- *
- * @param value - a raw `Content-Type` header value.
- * @returns true only when the essence is exactly `application/json`.
- */
-export function isJsonContentType(value) {
-  return contentTypeEssence(value) === "application/json";
-}
-
-/**
  * Refuse a request a browser could have forged against this listener.
  *
- * The Bearer token alone is not enough for this port. `0.0.0.0:19912` is
- * reachable from the LAN and from any page the operator's browser visits; a
- * cross-origin `fetch` with `content-type: text/plain` is a CORS *simple
- * request*, so it is sent with no preflight and its response is merely withheld.
- * Measured before the fix (2026-12-03, this host): `text/plain` and
- * `Origin: https://evil.example` both answered **200** on `/a2a/`, i.e. the
- * JSON-RPC surface executed whatever the page sent. `/x` already had this gate
- * (`rejectForeignRequest`); the standalone listener did not.
+ * This listener is the surface measured naked before the fix (2026-12-03, this
+ * host): `text/plain` and `Origin: https://evil.example` both answered **200**
+ * on `/a2a/`, i.e. the JSON-RPC surface executed whatever the page sent. `/x`
+ * already had this gate; the standalone listener did not.
  *
- * Two independent gates, both cheap:
- *   - a JSON content type, which a simple request cannot produce (415);
- *   - an `Origin`/`Sec-Fetch-Site` check, which refuses the cross-site case by
- *     identity rather than by header shape (403).
- *
- * A non-browser caller (curl, the Go bridge, `a2a_call`) sends no `Origin` and
- * no `Sec-Fetch-Site`, so both gates pass it untouched — the compatibility
- * requirement. Only POST/PUT/PATCH are content-type-checked, so a `GET` probe
- * is never refused for lacking a body.
+ * The body lives in `security-gates.js` — the same one `/x` uses, so the two
+ * surfaces cannot drift apart.
  *
  * @param req - the incoming request.
  * @returns `undefined` when allowed, else `{status, error}` to send.
  */
 export function rejectForgedRequest(req) {
-  const method = String(req.method ?? "").toUpperCase();
-  const headers = req.headers ?? {};
-
-  const origin = headers.origin;
-  if (typeof origin === "string" && origin !== "") {
-    // "null" is what a sandboxed iframe or a file:// page sends, and it does
-    // not parse as a URL — both spellings land in the same rejection.
-    let host = "";
-    try {
-      host = new URL(origin).host;
-    } catch {
-      return { status: 403, error: "cross-origin request refused" };
-    }
-    if (!isLoopbackHost(host)) return { status: 403, error: "cross-origin request refused" };
-  }
-
-  const site = headers["sec-fetch-site"];
-  if (typeof site === "string" && site !== "" && site !== "same-origin" && site !== "none") {
-    return { status: 403, error: "cross-site request refused" };
-  }
-
-  if (method === "POST" || method === "PUT" || method === "PATCH") {
-    // Read the media-type ESSENCE, not the raw header: the CORS "simple
-    // request" decision uses it, so `text/plain; x="application/json"` is a
-    // text/plain request to a browser (no preflight) even though the raw
-    // string contains a JSON spelling. See isJsonContentType.
-    if (!isJsonContentType(headers["content-type"])) {
-      return { status: 415, error: "content-type must be application/json" };
-    }
-  }
-
-  return void 0;
-}
-
-/** Normalize the prefix exactly the way `a2a.js` does, for path matching. */
-function normalizePrefix(prefix) {
-  const value = String(prefix ?? "/a2a").trim();
-  if (value === "" || value === "/") return "/a2a";
-  return (value.startsWith("/") ? value : "/" + value).replace(/\/+$/, "");
+  return guardStateChangingRequest(req.headers, req.method);
 }
 
 /**
