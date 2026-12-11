@@ -176,6 +176,23 @@ export function readInstances(options = {}) {
   const fs = options.fs ?? { readdirSync, readFileSync };
   const isAlive = options.isAlive ?? defaultPidAlive;
 
+  const out = scanEntries(fs, dir).map(({ record }) => annotateEntry(record, now, isAlive));
+  // Newest first: a caller that only wants one instance gets the most recently
+  // active one, which is what "the dsh I am looking at" means in practice.
+  out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  return out;
+}
+
+/**
+ * Read every instance file the directory holds.
+ *
+ * A registry read must never throw: unreadable, half-written or hand-edited
+ * files are skipped one by one, and non-object JSON is ignored. The file name
+ * travels with the record because pruning needs it back.
+ *
+ * @returns Array of {name, record}, in directory order.
+ */
+function scanEntries(fs, dir) {
   let names;
   try {
     names = fs.readdirSync(dir);
@@ -186,28 +203,29 @@ export function readInstances(options = {}) {
   const out = [];
   for (const name of names) {
     if (!name.startsWith("instance-") || !name.endsWith(".json")) continue;
-    let record;
     try {
-      record = JSON.parse(fs.readFileSync(join(dir, name), "utf8"));
+      const record = JSON.parse(fs.readFileSync(join(dir, name), "utf8"));
+      if (record === null || typeof record !== "object") continue;
+      out.push({ name, record });
     } catch {
       // Half-written or hand-edited file: skip it, never fail the whole read.
       continue;
     }
-    if (record === null || typeof record !== "object") continue;
-    const updatedAt = typeof record.updatedAt === "number" ? record.updatedAt : 0;
-    const ageMs = now - updatedAt;
-    const pidAlive = isAlive(record.pid);
-    out.push({
-      ...record,
-      ageMs,
-      pidAlive,
-      live: ageMs <= STALE_AFTER_MS && (record.pid === undefined || pidAlive),
-    });
   }
-  // Newest first: a caller that only wants one instance gets the most recently
-  // active one, which is what "the dsh I am looking at" means in practice.
-  out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   return out;
+}
+
+/** One entry plus its liveness flags; readInstances documents what they mean. */
+function annotateEntry(record, now, isAlive) {
+  const updatedAt = typeof record.updatedAt === "number" ? record.updatedAt : 0;
+  const ageMs = now - updatedAt;
+  const pidAlive = isAlive(record.pid);
+  return {
+    ...record,
+    ageMs,
+    pidAlive,
+    live: ageMs <= STALE_AFTER_MS && (record.pid === undefined || pidAlive),
+  };
 }
 
 /**
@@ -267,40 +285,34 @@ export function pruneDeadInstances(options = {}) {
   const fs = { readdirSync, readFileSync, rmSync, ...(options.fs ?? {}) };
   const isAlive = options.isAlive ?? defaultPidAlive;
   const self = typeof options.selfPid === "number" ? options.selfPid : process.pid;
+  // Touch now so a caller-supplied clock stays part of the documented API even
+  // though pruning does not need an age threshold.
+  void now;
+  return removeDead(scanEntries(fs, dir), { fs, dir, isAlive, self });
+}
 
-  let names;
-  try {
-    names = fs.readdirSync(dir);
-  } catch {
-    return [];
-  }
-
+/**
+ * Delete the entries whose recorded pid is positively gone.
+ *
+ * Two safety rules from the doc above, kept in one place: only a numeric pid
+ * qualifies, and this process own entry is never touched.
+ *
+ * @returns the names that were removed, in directory order.
+ */
+function removeDead(entries, { fs, dir, isAlive, self }) {
   const removed = [];
-  for (const name of names) {
-    if (!name.startsWith("instance-") || !name.endsWith(".json")) continue;
-    const file = join(dir, name);
-    let record;
-    try {
-      record = JSON.parse(fs.readFileSync(file, "utf8"));
-    } catch {
-      // Unreadable or half-written: leave it for a human rather than guessing.
-      continue;
-    }
-    if (record === null || typeof record !== "object") continue;
+  for (const { name, record } of entries) {
     const pid = record.pid;
     if (typeof pid !== "number" || pid <= 0) continue;
     if (pid === self) continue;
     if (isAlive(pid)) continue;
     try {
-      fs.rmSync(file, { force: true });
+      fs.rmSync(join(dir, name), { force: true });
       removed.push(name);
     } catch {
       // Discovery is an optimisation; a failed prune must never throw upward.
     }
   }
-  // Touch `now` so a caller-supplied clock stays part of the documented API even
-  // though pruning does not need an age threshold.
-  void now;
   return removed;
 }
 

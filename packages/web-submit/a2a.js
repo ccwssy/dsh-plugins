@@ -139,6 +139,11 @@ function resolve(value, fallback) {
   return resolved === void 0 || resolved === null || resolved === "" ? fallback : resolved;
 }
 
+/** Numeric config knob: absent or unparseable values fall back to the default. */
+function positiveNumber(value, fallback) {
+  return Number(value ?? fallback) || fallback;
+}
+
 /**
  * Mount the A2A surface on the host web server.
  *
@@ -171,15 +176,16 @@ export function mountA2A(options = {}) {
     "readBody",
     "sendJson",
   ];
-  for (const capability of required) {
-    if (typeof deps[capability] !== "function") {
-      throw new Error("mountA2A is missing the '" + capability + "' capability");
-    }
+  // Report the FIRST missing capability, in declaration order: that is the one
+  // a caller has to add before the next run can get past this check.
+  const missing = required.find((capability) => typeof deps[capability] !== "function");
+  if (missing !== void 0) {
+    throw new Error("mountA2A is missing the '" + missing + "' capability");
   }
 
-  const pollIntervalMs = Number(deps.pollIntervalMs ?? 1500) || 1500;
-  const maxBodyBytes = Number(deps.maxBodyBytes ?? 1_048_576) || 1_048_576;
-  const maxWaitMs = Number(deps.maxWaitMs ?? 1_700_000) || 1_700_000;
+  const pollIntervalMs = positiveNumber(deps.pollIntervalMs, 1500);
+  const maxBodyBytes = positiveNumber(deps.maxBodyBytes, 1_048_576);
+  const maxWaitMs = positiveNumber(deps.maxWaitMs, 1_700_000);
   const defaultPermission = String(deps.defaultPermission ?? "");
   /**
    * Deployment-wide agent preset for A2A sessions (config `a2aAgentPreset`).
