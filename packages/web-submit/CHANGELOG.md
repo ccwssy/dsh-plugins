@@ -3,6 +3,42 @@
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
 用法与安装见 [README.md](README.md)。
 
+## v0.9.4
+
+**纯内部复杂度治理：五个超阈值函数圈复杂度降到 ≤15，行为零变化、不拆文件。**
+
+### 为什么
+
+审计判据从「文件行数」改成函数级三档（`func_hot` / `func_size` / `complexity`）之后，本包还剩 5 条
+`complexity`：`pruneDeadInstances` 20、`SidebarRestartButton` 17、`readInstances` 17、
+`mountA2A` 16、`resolvePeer` 16。它们都不长（25–85 行），问题是分支挤在一处 —— 走一条正常路径
+要同时在脑子里挂着三四个 `??`、三元和 `try`，改错一行看不出来。
+
+### 改法
+
+只用手法：提前返回、抽纯判据函数、查表。**没有删任何错误处理分支**，抛错类型与文案逐字不变。
+
+- `mountA2A` 16 → **9**（85 → 84 行）：九个必需能力的校验改成 `find` 取第一个缺失项（报的仍是
+  第一个缺失的名字，检查顺序不变）；三个数值配置（轮询间隔 / 请求体上限 / 最长等待）落到同一个
+  `positiveNumber(value, fallback)`，`??` + `||` 的语义只定义一处。
+- `SidebarRestartButton` 17 → **7**（48 → 32 行）：相位文案、探活文案、状态点修饰类改成
+  `PHASE_LABEL` / `HEALTH_TEXT` / `HEALTH_DOT` 查表；两处三元链提成 `phaseLabel` / `phaseTitle`；
+  「武装态」判据改 `ARMED_PHASES.has(phase)`。渲染分支、`wide === true` 的严格比较一个没动。
+- `pruneDeadInstances` 20 → **8**（37 → 10 行）：目录扫描与读盘抽成 `scanEntries`（与
+  `readInstances` 共用同一份，之前是两份），「pid 正向消失才删」「自己的条目永不删」两条安全判据
+  收进 `removeDead`。
+- `readInstances` 17 → **7**（35 → 10 行）：同上共用 `scanEntries`，逐条标注落 `annotateEntry`。
+- `resolvePeer` 16 → **6**（25 → 9 行）：`a2aPeers` 兜底、未知对端错误、字段取值、token 取值
+  各提一个纯函数。
+
+### 结果
+
+- 新增 10 个辅助函数，最大的 `scanEntries` 20 行 / CCN 8，全部远在阈值内；
+- 未拆文件、未新增模块、未改 `exports` / `files`、未升依赖、未碰 `security-gates.js` 与测试；
+- `node --test`：Linux 侧 8 套件全绿 0 fail；Windows 侧逐套件用例数与 v0.9.3 完全一致
+  （7 通过 / `platform/registry.test.mjs` 的既有 15 条 fake-fs 红不变）；
+- `node packcheck.mjs` rc=0（36 个文件，`platform/` 6 个）；
+- `drift-audit.py --only complex` 对 `packages/web-submit` 归零。
 ## v0.9.3
 
 **纯内部拆分：`index.js` / `a2a.js` / `a2a-tool.js` 三个巨型文件按职责拆到 `lib/`，行为零变化。**

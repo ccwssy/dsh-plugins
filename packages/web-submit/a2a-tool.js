@@ -37,31 +37,47 @@ const ERROR_BODY_CHARS = 400;
  */
 export function resolvePeer(config, peer, io = {}) {
   const read = io.readFileSync ?? readFileSync;
-  const table = config && typeof config.a2aPeers === "object" && config.a2aPeers !== null
+  const table = peerTableOf(config);
+  const entry = table[peer];
+  if (entry === null || typeof entry !== "object") throw unknownPeerError(peer, table);
+  const url = trimmedString(entry.url);
+  if (url === "") throw new Error('A2A peer "' + String(peer) + '" has no url');
+  return { url, token: tokenFor(entry, peer, read) };
+}
+
+/** a2aPeers may be absent or malformed; both mean "no peers configured". */
+function peerTableOf(config) {
+  return config && typeof config.a2aPeers === "object" && config.a2aPeers !== null
     ? config.a2aPeers
     : {};
-  const entry = table[peer];
-  if (entry === null || typeof entry !== "object") {
-    const known = Object.keys(table).sort();
-    throw new Error(
-      'unknown A2A peer "' + String(peer) + '"; configured peers: ' +
-        (known.length === 0 ? "(none — set a2aPeers in the plugin config)" : known.join(", ")),
-    );
-  }
-  const url = typeof entry.url === "string" ? entry.url.trim() : "";
-  if (url === "") throw new Error('A2A peer "' + String(peer) + '" has no url');
-  let token = typeof entry.token === "string" ? entry.token.trim() : "";
-  if (token === "") {
-    const file = typeof entry.tokenFile === "string" ? entry.tokenFile.trim() : "";
-    if (file !== "") {
-      // A missing token file is a configuration error, not an empty token:
-      // sending an empty Bearer would turn a fixable setup mistake into a 401
-      // that looks like the peer rejecting us.
-      token = String(read(file, "utf8")).trim();
-      if (token === "") throw new Error('A2A peer "' + String(peer) + '" tokenFile is empty: ' + file);
-    }
-  }
-  return { url, token };
+}
+
+/** Unknown peer: name the configured ones, or say that there are none. */
+function unknownPeerError(peer, table) {
+  const known = Object.keys(table).sort();
+  return new Error(
+    'unknown A2A peer "' + String(peer) + '"; configured peers: ' +
+      (known.length === 0 ? "(none — set a2aPeers in the plugin config)" : known.join(", ")),
+  );
+}
+
+/** Peer config fields are optional strings; anything else reads as absent. */
+function trimmedString(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** A peer token: the inline one wins over tokenFile; both are read on every call. */
+function tokenFor(entry, peer, read) {
+  const token = trimmedString(entry.token);
+  if (token !== "") return token;
+  const file = trimmedString(entry.tokenFile);
+  if (file === "") return "";
+  // A missing token file is a configuration error, not an empty token:
+  // sending an empty Bearer would turn a fixable setup mistake into a 401
+  // that looks like the peer rejecting us.
+  const fromFile = String(read(file, "utf8")).trim();
+  if (fromFile === "") throw new Error('A2A peer "' + String(peer) + '" tokenFile is empty: ' + file);
+  return fromFile;
 }
 
 // ── SSE 读取器（2026-12-08）──────────────────────────────────────────────

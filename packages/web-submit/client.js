@@ -116,6 +116,27 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** 相位 → 按钮文字；未列出的相位（idle）走默认文案。 */
+    const PHASE_LABEL = { sending: '重启中…', done: '已触发', error: '失败', arming: '确认重启？' }
+    /** 探活结果 → 状态文案／状态点修饰类。 */
+    const HEALTH_TEXT = { ok: 'dsh 在线', down: 'dsh 离线' }
+    const HEALTH_DOT = { ok: ' dws-dot--ok', down: ' dws-dot--down' }
+    /** 需要高亮成「武装态」的相位。 */
+    const ARMED_PHASES = new Set(['arming', 'sending', 'done'])
+
+    /** 按钮文字：按相位查表，未知相位用默认文案。 */
+    function phaseLabel(phase) {
+      return PHASE_LABEL[phase] ?? '重启 DSH'
+    }
+
+    /** 悬停提示：执行中的 message 优先，否则按相位。 */
+    function phaseTitle(message, phase) {
+      if (message !== '') return message
+      return phase === 'arming'
+        ? '再点一次确认重启（4 秒内）'
+        : '点击后需再点一次确认；进程退出由托管方拉起（Linux systemd / Windows 桌面版整壳重启，端口会变）'
+    }
+
     /**
      * 侧边栏底部「重启 DSH」按钮：单击即触发（host 侧拒绝「有任务在跑」与「非 systemd 托管」），
      * 右侧一个 5 秒轮询的在线状态点。
@@ -191,30 +212,14 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const label =
-        phase === 'sending'
-          ? '重启中…'
-          : phase === 'done'
-            ? '已触发'
-            : phase === 'error'
-              ? '失败'
-              : phase === 'arming'
-                ? '确认重启？'
-                : '重启 DSH'
-      const title =
-        message !== ''
-          ? message
-          : phase === 'arming'
-            ? '再点一次确认重启（4 秒内）'
-            : '点击后需再点一次确认；进程退出由托管方拉起（Linux systemd / Windows 桌面版整壳重启，端口会变）'
-      const statusText = health === 'ok' ? 'dsh 在线' : health === 'down' ? 'dsh 离线' : '检测中…'
-      const dotClass =
-        'dws-dot' +
-        (health === 'ok' ? ' dws-dot--ok' : health === 'down' ? ' dws-dot--down' : ' dws-dot--unknown')
+      const label = phaseLabel(phase)
+      const title = phaseTitle(message, phase)
+      const statusText = HEALTH_TEXT[health] ?? '检测中…'
+      const dotClass = 'dws-dot' + (HEALTH_DOT[health] ?? ' dws-dot--unknown')
       const className =
         'dws-rb' +
         (wide === true ? '' : ' dws-rb--rail') +
-        (phase === 'arming' || phase === 'sending' || phase === 'done' ? ' dws-rb--armed' : '')
+        (ARMED_PHASES.has(phase) ? ' dws-rb--armed' : '')
 
       return h(
         'button',

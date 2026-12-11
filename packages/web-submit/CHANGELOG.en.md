@@ -6,6 +6,50 @@ Version numbers follow the plugin's own `package.json`. Usage and install: [READ
 > **The entries between v0.2.15 and v0.6.10 were never translated** — for that range see the
 > Chinese [CHANGELOG.md](CHANGELOG.md), which is complete and authoritative.
 
+## v0.9.4
+
+**Internal only: five functions over the cyclomatic-complexity threshold are brought to <= 15. Zero
+behaviour change, no files split.**
+
+### Why
+
+After the audit moved from file length to function-level thresholds (`func_hot` / `func_size` /
+`complexity`), this package still carried five `complexity` findings: `pruneDeadInstances` 20,
+`SidebarRestartButton` 17, `readInstances` 17, `mountA2A` 16, `resolvePeer` 16. None of them is long
+(25-85 lines); the problem was branches piled in one place, so reading a normal path meant holding
+three or four `??`, ternaries and `try` blocks in mind at once.
+
+### What changed
+
+Only three tools: early return, extracted pure predicates, lookup tables. **No error-handling branch
+was dropped**, and thrown types and messages are unchanged word for word.
+
+- `mountA2A` 16 -> **9** (85 -> 84 lines): the nine required capabilities are checked with `find`,
+  so the first missing one is still the one reported (same order); the three numeric knobs
+  (poll interval, body limit, max wait) share one `positiveNumber(value, fallback)`, so the
+  `??` + `||` semantics live in a single place.
+- `SidebarRestartButton` 17 -> **7** (48 -> 32 lines): phase label, health label and dot modifier
+  became `PHASE_LABEL` / `HEALTH_TEXT` / `HEALTH_DOT` lookups; the two ternary chains became
+  `phaseLabel` / `phaseTitle`; the "armed" test became `ARMED_PHASES.has(phase)`. Render branches and
+  the strict `wide === true` comparisons are untouched.
+- `pruneDeadInstances` 20 -> **8** (37 -> 10 lines): directory scan and parsing moved into
+  `scanEntries` (shared with `readInstances`, previously duplicated), and the two safety rules
+  ("only a positively gone pid" / "never this process own entry") live in `removeDead`.
+- `readInstances` 17 -> **7** (35 -> 10 lines): same `scanEntries` reuse; per-entry annotation moved
+  into `annotateEntry`.
+- `resolvePeer` 16 -> **6** (25 -> 9 lines): `a2aPeers` fallback, unknown-peer error, field reading and
+  token reading each became a pure function.
+
+### Result
+
+- Ten helper functions added; the largest is `scanEntries` at 20 lines / CCN 8, all far inside the
+  thresholds;
+- no files split, no new modules, `exports` / `files` unchanged, no dependency bump,
+  `security-gates.js` and the tests untouched;
+- `node --test`: 8 suites green on Linux; on Windows the per-suite counts are identical to v0.9.3
+  (7 passing, plus the pre-existing 15 fake-fs failures in `platform/registry.test.mjs`);
+- `node packcheck.mjs` rc=0 (36 files, 6 under `platform/`);
+- `drift-audit.py --only complex` is empty for `packages/web-submit`.
 ## v0.9.3
 
 **Internal-only split: the three oversized files (`index.js` / `a2a.js` / `a2a-tool.js`) are
