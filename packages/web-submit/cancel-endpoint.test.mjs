@@ -27,19 +27,9 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { Config, apply, readBody } from "./index.js";
+import { createRunner } from "./helpers.mjs";
 
-let pass = 0;
-let fail = 0;
-async function t(label, fn) {
-  try {
-    await fn();
-    pass++;
-    console.log("PASS " + label);
-  } catch (err) {
-    fail++;
-    console.log("FAIL " + label + " → " + err.message);
-  }
-}
+const { t, finish } = createRunner();
 
 /**
  * 一台假 dsh 宿主：同一个端口上既答插件的 `/x` 面，也答插件的 `/api` 面。
@@ -295,6 +285,4 @@ await t("跨站 POST 仍被既有门挡住（415 / 403），端点没有绕开�
   }
 });
 
-console.log("");
-console.log(`${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+finish();

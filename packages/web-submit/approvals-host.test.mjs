@@ -19,103 +19,15 @@
  * @author 小鱼2
  */
 import assert from "node:assert/strict";
-import { request } from "node:http";
 import { startA2AServer } from "./a2a-server.js";
 import { APPROVALS_PREFIX, createApprovalsHost } from "./approvals-host.js";
+import { createRunner, fakeA2ADeps, httpCall, waitBound } from "./helpers.mjs";
 
 const TOKEN = "test-token-" + process.pid;
 const RPC = JSON.stringify({ jsonrpc: "2.0", id: "probe", method: "tasks/get", params: { id: "nope" } });
 const AUTH = { authorization: "Bearer " + TOKEN };
 
-let pass = 0;
-let fail = 0;
-const failures = [];
-
-async function t(label, fn) {
-  try {
-    await fn();
-    pass++;
-    console.log("PASS " + label);
-  } catch (err) {
-    fail++;
-    failures.push(label + " → " + err.message);
-    console.log("FAIL " + label + " → " + err.message);
-  }
-}
-
-/**
- * 一套最小 deps，够 `mountA2A` 校验通过、够 `tasks/get` 走完。
- *
- * @returns the dependency object index.js would have passed.
- */
-function fakeDeps() {
-  return {
-    rpc: async () => ({ ok: true }),
-    readHistory: async () => [],
-    liveSession: () => null,
-    ensureWorkspace: async () => ({ cwd: "." }),
-    attachSession: () => {},
-    setSessionPermission: async () => {},
-    isLoopbackHost: () => true,
-    readBody: async (req, maxBytes) => {
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of req) {
-        size += chunk.length;
-        if (size > maxBytes) throw new Error("body too large");
-        chunks.push(chunk);
-      }
-      return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-    },
-    sendJson: (res, status, body) => {
-      const payload = JSON.stringify(body);
-      res.writeHead(status, {
-        "content-type": "application/json",
-        "content-length": Buffer.byteLength(payload),
-      });
-      res.end(payload);
-    },
-  };
-}
-
-/** Send one request and read the whole body. */
-function call(port, options = {}) {
-  const path = options.path ?? "/a2a";
-  const body = options.body;
-  return new Promise((resolve, reject) => {
-    const req = request(
-      {
-        host: "127.0.0.1",
-        port,
-        method: options.method ?? "POST",
-        path,
-        headers: {
-          ...(body === undefined ? {} : { "content-length": Buffer.byteLength(body) }),
-          ...(options.headers ?? {}),
-        },
-      },
-      (res) => {
-        const chunks = [];
-        res.on("data", (chunk) => chunks.push(chunk));
-        res.on("end", () =>
-          resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8"), headers: res.headers }),
-        );
-      },
-    );
-    req.on("error", reject);
-    if (body !== undefined) req.write(body);
-    req.end();
-  });
-}
-
-/** Wait until the listener reports a real port. */
-async function waitBound(server) {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
-    if (server.port > 0) return server.port;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error("listener did not bind");
-}
+const { t, finish } = createRunner();
 
 /** A stand-in approval registry: records calls, answers from a fixed script. */
 function fakeRegistry() {
@@ -151,7 +63,7 @@ async function boot(options = {}) {
   const host = createApprovalsHost({ logger: { warn: () => {} }, getTransport: () => handle });
   const server = startA2AServer({
     config: { a2aPrefix: "/a2a", a2aListenHost: "127.0.0.1", a2aListenPort: 0, a2aToken: TOKEN },
-    deps: fakeDeps(),
+    deps: fakeA2ADeps(),
     approvals: host,
     logger: { warn: () => {} },
   });
@@ -169,7 +81,7 @@ async function main() {
   try {
     // ── B3：/approvals 路由 ────────────────────────────────────────────
     await t("B3：GET /approvals/health 免鉴权 200，且不含审批内容", async () => {
-      const res = await call(port, { method: "GET", path: APPROVALS_PREFIX + "/health" });
+      const res = await httpCall(port, { method: "GET", path: APPROVALS_PREFIX + "/health" });
       assert.equal(res.status, 200, res.text);
       const body = JSON.parse(res.text);
       assert.equal(body.ok, true);
@@ -180,12 +92,12 @@ async function main() {
     });
 
     await t("B3：GET /approvals 无 token → 401", async () => {
-      const res = await call(port, { method: "GET", path: APPROVALS_PREFIX });
+      const res = await httpCall(port, { method: "GET", path: APPROVALS_PREFIX });
       assert.equal(res.status, 401, res.text);
     });
 
     await t("B3：GET /approvals 带对 token → 200 且列出待决", async () => {
-      const res = await call(port, { method: "GET", path: APPROVALS_PREFIX, headers: AUTH });
+      const res = await httpCall(port, { method: "GET", path: APPROVALS_PREFIX, headers: AUTH });
       assert.equal(res.status, 200, res.text);
       const body = JSON.parse(res.text);
       assert.equal(body.ok, true);
@@ -194,7 +106,7 @@ async function main() {
     });
 
     await t("B3：POST /approvals/decide 无 token → 401", async () => {
-      const res = await call(port, {
+      const res = await httpCall(port, {
         path: APPROVALS_PREFIX + "/decide",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ id: "a-1", outcome: "allowed-once" }),
@@ -203,7 +115,7 @@ async function main() {
     });
 
     await t("B3：POST /approvals/decide 带对 token → 200 且决定生效", async () => {
-      const res = await call(port, {
+      const res = await httpCall(port, {
         path: APPROVALS_PREFIX + "/decide",
         headers: { ...AUTH, "content-type": "application/json" },
         body: JSON.stringify({ id: "a-1", outcome: "allowed-once" }),
@@ -213,13 +125,13 @@ async function main() {
     });
 
     await t("B3：404 与 409 可区分（未知 id vs 已收尾）", async () => {
-      const unknown = await call(port, {
+      const unknown = await httpCall(port, {
         path: APPROVALS_PREFIX + "/decide",
         headers: { ...AUTH, "content-type": "application/json" },
         body: JSON.stringify({ id: "nope", outcome: "rejected" }),
       });
       assert.equal(unknown.status, 404, unknown.text);
-      const settled = await call(port, {
+      const settled = await httpCall(port, {
         path: APPROVALS_PREFIX + "/decide",
         headers: { ...AUTH, "content-type": "application/json" },
         body: JSON.stringify({ id: "settled", outcome: "rejected" }),
@@ -230,24 +142,24 @@ async function main() {
     // ── B7：两条前缀共用同一份闸 ───────────────────────────────────────
     await t("B7：错 token 在 /a2a 与 /approvals 上都是 401（同一份 authorizeRequest）", async () => {
       const wrong = { authorization: "Bearer wrong" };
-      const a2a = await call(port, { path: "/a2a", headers: { ...wrong, "content-type": "application/json" }, body: RPC });
-      const approvals = await call(port, { method: "GET", path: APPROVALS_PREFIX, headers: wrong });
+      const a2a = await httpCall(port, { path: "/a2a", headers: { ...wrong, "content-type": "application/json" }, body: RPC });
+      const approvals = await httpCall(port, { method: "GET", path: APPROVALS_PREFIX, headers: wrong });
       assert.equal(a2a.status, 401, a2a.text);
       assert.equal(approvals.status, 401, approvals.text);
     });
 
     await t("B7：text/plain 写在两条前缀上都是 415（同一份 rejectForgedRequest）", async () => {
       const headers = { ...AUTH, "content-type": "text/plain" };
-      const a2a = await call(port, { path: "/a2a", headers, body: RPC });
-      const approvals = await call(port, { path: APPROVALS_PREFIX + "/decide", headers, body: '{"id":"a-1"}' });
+      const a2a = await httpCall(port, { path: "/a2a", headers, body: RPC });
+      const approvals = await httpCall(port, { path: APPROVALS_PREFIX + "/decide", headers, body: '{"id":"a-1"}' });
       assert.equal(a2a.status, 415, a2a.text);
       assert.equal(approvals.status, 415, approvals.text);
     });
 
     await t("B7：外站 Origin 在两条前缀上都是 403", async () => {
       const headers = { ...AUTH, "content-type": "application/json", origin: "https://evil.example" };
-      const a2a = await call(port, { path: "/a2a", headers, body: RPC });
-      const approvals = await call(port, {
+      const a2a = await httpCall(port, { path: "/a2a", headers, body: RPC });
+      const approvals = await httpCall(port, {
         path: APPROVALS_PREFIX + "/decide",
         headers,
         body: '{"id":"a-1","outcome":"rejected"}',
@@ -257,7 +169,7 @@ async function main() {
     });
 
     await t("B7：鉴权先于伪造闸（无 token + text/plain + 外站 Origin → 401，不是 415/403）", async () => {
-      const res = await call(port, {
+      const res = await httpCall(port, {
         path: APPROVALS_PREFIX + "/decide",
         headers: { "content-type": "text/plain", origin: "https://evil.example" },
         body: "{}",
@@ -268,24 +180,24 @@ async function main() {
     // ── B4：前缀之外 404 ───────────────────────────────────────────────
     await t("B4：前缀之外的路径一律 404（且不是 401/415，免得探测者以为有东西）", async () => {
       for (const path of ["/", "/x/headless", "/foo", "/approvals/../x", "/a2a/../x"]) {
-        const res = await call(port, { method: "GET", path, headers: AUTH });
+        const res = await httpCall(port, { method: "GET", path, headers: AUTH });
         assert.equal(res.status, 404, path + " body=" + res.text);
       }
     });
 
     await t("B4：/approvals 前缀内的未知子路径是 404（不是 200）", async () => {
-      const res = await call(port, { method: "GET", path: APPROVALS_PREFIX + "/whatever", headers: AUTH });
+      const res = await httpCall(port, { method: "GET", path: APPROVALS_PREFIX + "/whatever", headers: AUTH });
       assert.equal(res.status, 404, res.text);
     });
 
     await t("B4：/approvals/health 存在时，/approvals 之外同名段仍是 404", async () => {
-      const res = await call(port, { method: "GET", path: "/health" });
+      const res = await httpCall(port, { method: "GET", path: "/health" });
       assert.equal(res.status, 404, res.text);
     });
 
     // ── B2：/a2a 无回归 ────────────────────────────────────────────────
     await t("B2：/a2a/health 仍免鉴权 200 且字段齐全", async () => {
-      const res = await call(port, { method: "GET", path: "/a2a/health" });
+      const res = await httpCall(port, { method: "GET", path: "/a2a/health" });
       assert.equal(res.status, 200, res.text);
       const body = JSON.parse(res.text);
       assert.equal(body.ok, true);
@@ -295,14 +207,14 @@ async function main() {
     });
 
     await t("B2：/a2a 无 token 401、错 token 401、对 token 进入协议层", async () => {
-      const noToken = await call(port, { headers: { "content-type": "application/json" }, body: RPC });
+      const noToken = await httpCall(port, { headers: { "content-type": "application/json" }, body: RPC });
       assert.equal(noToken.status, 401, noToken.text);
-      const wrong = await call(port, {
+      const wrong = await httpCall(port, {
         headers: { authorization: "Bearer wrong", "content-type": "application/json" },
         body: RPC,
       });
       assert.equal(wrong.status, 401, wrong.text);
-      const good = await call(port, { headers: { ...AUTH, "content-type": "application/json" }, body: RPC });
+      const good = await httpCall(port, { headers: { ...AUTH, "content-type": "application/json" }, body: RPC });
       assert.equal(good.status, 200, good.text);
       const payload = JSON.parse(good.text);
       assert.equal(payload.jsonrpc, "2.0");
@@ -313,10 +225,10 @@ async function main() {
     host.unmount();
     await t("B6：摘下登记表后 /approvals/* 全 404（含 health），/a2a 不受影响", async () => {
       for (const path of [APPROVALS_PREFIX, APPROVALS_PREFIX + "/health", APPROVALS_PREFIX + "/decide"]) {
-        const res = await call(port, { method: "GET", path, headers: AUTH });
+        const res = await httpCall(port, { method: "GET", path, headers: AUTH });
         assert.equal(res.status, 404, path + " body=" + res.text);
       }
-      const a2a = await call(port, { method: "GET", path: "/a2a/health" });
+      const a2a = await httpCall(port, { method: "GET", path: "/a2a/health" });
       assert.equal(a2a.status, 200, a2a.text);
     });
 
@@ -332,29 +244,24 @@ async function main() {
   // 一条没有 approvals 挂载点的监听：这是「只装 web-submit」的部署形态。
   const bare = startA2AServer({
     config: { a2aPrefix: "/a2a", a2aListenHost: "127.0.0.1", a2aListenPort: 0, a2aToken: TOKEN },
-    deps: fakeDeps(),
+    deps: fakeA2ADeps(),
     logger: { warn: () => {} },
   });
   const barePort = await waitBound(bare);
   try {
     await t("B6：完全没传 approvals 时，/approvals/* 一律 404（前缀不存在）", async () => {
       for (const path of [APPROVALS_PREFIX, APPROVALS_PREFIX + "/health", APPROVALS_PREFIX + "/decide"]) {
-        const res = await call(barePort, { method: "GET", path, headers: AUTH });
+        const res = await httpCall(barePort, { method: "GET", path, headers: AUTH });
         assert.equal(res.status, 404, path + " body=" + res.text);
       }
-      const a2a = await call(barePort, { method: "GET", path: "/a2a/health" });
+      const a2a = await httpCall(barePort, { method: "GET", path: "/a2a/health" });
       assert.equal(a2a.status, 200, a2a.text);
     });
   } finally {
     await bare.close();
   }
 
-  console.log("");
-  console.log(`${pass} passed, ${fail} failed`);
-  if (fail > 0) {
-    for (const line of failures) console.log("  ✗ " + line);
-    process.exit(1);
-  }
+  finish();
 }
 
 main().catch((err) => {

@@ -6,6 +6,57 @@ Version numbers follow the plugin's own `package.json`. Usage and install: [READ
 > **The entries between v0.2.15 and v0.6.10 were never translated** — for that range see the
 > Chinese [CHANGELOG.md](CHANGELOG.md), which is complete and authoritative.
 
+## v0.9.2
+
+**Security fix: the `/x` content-type gate reads the media-type essence again (the same rule the A2A
+listener uses); the duplicated guard functions are now a single implementation.**
+
+### Why
+
+The forged-request gate on `POST /x/headless` decided "is this JSON?" with
+`String(...).toLowerCase().includes("application/json")` — the **raw header**. A browser decides
+whether a request is a CORS *simple* one from the essence (everything before the first `;`), so
+`content-type: text/plain; x="application/json"` is `text/plain` to the browser: no preflight, a
+cross-site page sends it directly, and the old check passed it because the header contained a JSON
+spelling. `POST /x/headless` with `permission: danger-full-access` is local code execution.
+The A2A listener had already been fixed to read the essence (0.6.10); `/x` had not, so the two
+surfaces drifted apart and `security.test.mjs` could only pin the drift with a "known difference"
+assertion instead of removing it.
+
+The root cause was copying: `isLoopbackHost`, the content-type predicate, `normalizePrefix` and the
+CSRF gate body each existed in `index.js`, `a2a-server.js` and `a2a.js`. Three of the 12
+duplications reported by `drift-audit` were exactly those copies.
+
+### What changed
+
+- New leaf module `security-gates.js` (imports nothing, so neither consumer closes a cycle):
+  `isLoopbackHost`, `contentTypeEssence`, `isJsonContentType`, `normalizePrefix`,
+  `guardStateChangingRequest(headers, method)`. `index.js` / `a2a-server.js` / `a2a.js` import from
+  it. Every previously exported name still resolves from where it did before, and
+  `rejectForeignRequest` / `rejectForgedRequest` stay as thin delegates (no call site changed).
+  Importing `index.js` back from `a2a-server.js` was not an option: that is the cycle.
+- The `/x` side now uses `isJsonContentType` (essence), so
+  `content-type: text/plain; x="application/json"` answers **415**, exactly like the A2A listener.
+- Test scaffolding moved to `helpers.mjs` at the package root: the runner, the fake A2A deps, the
+  HTTP round trip, the bind wait. No assertion was deleted and every suite still reports the same
+  `N passed` (except `security.test.mjs`, which gained one case). The copied `readBody` in the fake
+  deps now reuses the real one from `index.js`.
+- `security.test.mjs` gained a regression case (three disguised types × both guard paths → 415) and
+  the old "known difference: a2a is stricter, /x still allows it" assertion was tightened into
+  "both reject".
+- `packages/agent-preset/scripts/tool-cost-audit.py`: removed the unused `import sys` (ruff F401).
+
+`drift-audit --only dup` drops from 12 duplications to **0**.
+
+### Unchanged
+
+Nothing else in the external contract moved: routes, response bodies, status codes, the 401-before-
+415 ordering, GET needing no content-type, non-browser callers without `Origin`, the
+`application/json; charset=utf-8` allowance, and the `/approvals` mount/unmount semantics.
+`dsh-web.service` was not restarted.
+
+> The entries between v0.7.0 and v0.9.1 exist only in the Chinese [CHANGELOG.md](CHANGELOG.md).
+
 ## v0.7.0
 
 **Breaking: the gateway channel is gone, only api remains; two `health` fields are removed.**

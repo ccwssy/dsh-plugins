@@ -19,19 +19,9 @@
 import assert from "node:assert/strict";
 import { taskSnapshot } from "./a2a.js";
 import { authorizeRequest, resolveToken } from "./a2a-server.js";
+import { createRunner } from "./helpers.mjs";
 
-let pass = 0;
-let fail = 0;
-function t(label, fn) {
-  try {
-    fn();
-    pass++;
-    console.log("PASS " + label);
-  } catch (err) {
-    fail++;
-    console.log("FAIL " + label + " → " + err.message);
-  }
-}
+const { t, finish } = createRunner();
 
 const base = {
   id: "task-1",
@@ -132,6 +122,4 @@ t("resolveToken：config 优先于 env，空白视为未配置", () => {
   assert.equal(resolveToken({}, {}), "");
 });
 
-console.log("");
-console.log(`${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+finish();

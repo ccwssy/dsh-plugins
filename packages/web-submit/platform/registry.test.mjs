@@ -33,19 +33,9 @@ import {
   pickInstance,
   pruneDeadInstances,
 } from "./registry.js";
+import { createRunner } from "../helpers.mjs";
 
-let pass = 0;
-let fail = 0;
-function t(label, fn) {
-  try {
-    fn();
-    pass++;
-    console.log("PASS " + label);
-  } catch (err) {
-    fail++;
-    console.log("FAIL " + label + " → " + err.message);
-  }
-}
+const { t, finish } = createRunner();
 
 /** A fake fs that keeps files in a Map keyed by full path. */
 function fakeFs(seed = {}) {
@@ -314,6 +304,4 @@ t("pruneDeadInstances 拿不到目录时返回空数组而不抛", () => {
   assert.deepEqual(pruneDeadInstances({ env: {}, home: "" }), []);
 });
 
-console.log("");
-console.log(`${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+finish();
