@@ -1,5 +1,17 @@
 # CHANGELOG — dsh-approval-rt
 
+## 0.3.2 (2026-12-13)
+
+**兼容声明对齐 0.3.x：`engines.dsh` / peer 上界由 `<0.3.0` 放宽到 `<0.4.0`。**
+
+0.3.1 的声明上界写死 `<0.3.0`，而本机与 240 已同时运行 dsh 0.3.0-rc.1，
+插件实际挂载正常（`/approvals` 前缀就绪、timeout/retention 按 profile 覆盖生效）。
+声明与实际运行脱节会让安装/升级门禁给出假信号。
+
+- `engines.dsh`: `>=0.2.2-rc.5 <0.3.0` → `>=0.2.2-rc.5 <0.4.0`
+- `peerDependencies['@deepseek-ai/dsh']` 同步放宽
+- 下界不动：240 若回滚 0.2.2-rc.5 仍可装
+
 ## 0.3.1 (2026-12-09)
 
 **已收尾的审批可查归属**：按 `docs/dsh-plugins-dsh-approval-attrib-requirement.md`
