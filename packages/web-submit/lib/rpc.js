@@ -39,6 +39,7 @@ export function createRpcClient(options) {
   const credential = options.credential;
   const baseUrl = options.baseUrl;
   const getConnection = options.getConnection;
+  const getLaunchToken = options.getLaunchToken;
   let credentialExchange;
 
   /**
@@ -49,10 +50,23 @@ export function createRpcClient(options) {
    */
   async function exchangeCredential() {
     const connection = getConnection();
-    if (connection === void 0 || typeof connection.authenticatedUrl !== "function") return false;
     const connect = new URL("/connect", baseUrl());
     connect.searchParams.set("interactions", "answer");
-    const res = await fetch(connection.authenticatedUrl(connect.href), {
+    let url;
+    if (connection !== void 0 && typeof connection.authenticatedUrl === "function") {
+      url = connection.authenticatedUrl(connect.href);
+    } else {
+      // 0.3.0 起 connection 服务不再暴露 authenticatedUrl（它搬进了
+      // @deepseek-ai/dsh-host-authentication-token 的 BrowserAuth 实例，
+      // 插件拿不到）。改走同一条 /connect：自己把进程启动令牌拼进 query。
+      // 令牌来自 webserver/entry-url 事件（harness 自己打印登录 URL 时
+      // 用的就是这条路），见 getLaunchToken。
+      const token = getLaunchToken === undefined ? undefined : getLaunchToken();
+      if (token === undefined || token === "") return false;
+      connect.searchParams.set("token", token);
+      url = connect.href;
+    }
+    const res = await fetch(url, {
       method: "GET",
       redirect: "manual",
     });
