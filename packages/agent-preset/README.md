@@ -141,7 +141,7 @@ dsh plugin --profile <profile> add file:/absolute/path/to/dsh-plugins/packages/a
 不依赖 dsh 进程的一层（回归测试，改判定逻辑必跑）：
 
 ```bash
-cd packages/agent-preset && node --test test/    # 13 项全绿，含双挂载判定与配置覆盖
+cd packages/agent-preset && node --test test/    # 95 项全绿，含双挂载判定与配置覆盖
 ```
 
 ```bash
@@ -430,12 +430,15 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
 - 分页依赖 `ctx.tools.restrict()`（agent 作用域）。若某个部署把该作用域拿掉，
   分页会自动降级为「不拦截」并告警一次——不会让会话失去工具。
 - `presentation` 在 profile patch 里改，改完需要重载该 profile 才生效（预设是会话创建时绑定的）。
-- **LSP 的 server 清单默认只有 Go**。`dsh-lsp-stdio` 的 `command` 在 **load 时**解析，
-  一个坏条目会让**所有** provider 都不注册；而它 spawn 时**不带 shell**，
-  win32 上 npm 全局装的 `.cmd` 包装脚本裸名 spawn 会 ENOENT（实测：
-  `gopls` OK、`pyright-langserver` / `typescript-language-server` 双双 FAIL）。
-  所以 py / ts 清单属部署配置：**用插件 config 的 `lspServers` 传**，它整体替换预设的
-  go 默认值。**要做强判据探活**先跑 `node scripts/lsp-probe.mjs`。
+- **LSP 的 server 清单默认五种语言**（v1.0.3 起）：go / python / typescript / bash / yaml。
+  `dsh-lsp-stdio` 的 `command` 在 **load 时**解析，一个坏条目会让**所有** provider 都不注册，
+  所以 `lib/index.js` 的 `resolveLspServers` 在声明期就按「`${npmRoot}` 解析得到、command 可执行
+  （PATH × PATHEXT）、入口模块存在」**逐项剔除并 warn**，全被剔除时整组不挂 —— 没装 pyright 只是少一项能力，
+  不该让会话起不来。
+  `.cmd` 陷阱仍在：provider spawn 时**不带 shell**，所以 py / ts / bash / yaml 都走 `node` +
+  `${npmRoot}/<包>/` 入口，不点 `.cmd` 包装脚本（裸名 ENOENT、绝对路径 EINVAL）。
+  要换清单**用插件 config 的 `lspServers` 传**，它整体替换预设默认值（唯一通道）。
+  **要做强判据探活**先跑 `node scripts/lsp-probe.mjs`。
 - **不要用 profile patch 覆盖 LSP 行**。1.0.0 的文档曾这么写，是错的：profile 层是 host
   层，写 `- id: lsp-stdio` 不会命中预设里的同名行，只会**再挂一份**同服务的 host 行，
   报 `service "lsp" has been registered at <Lsp>`；把 host 行删掉则退回
@@ -445,12 +448,12 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
   `typescript-language-server` 找不到它就会拒绝启动。
 - **持久化 shell 是有状态的**：一条命令把 shell 弄死（`exit`、前台死循环、把 PTY 关了）
   会污染同一会话的后续命令。长跑、服务、构建用后台作业，不要在持久 shell 里前台等。
-- **`test/preset-instructions.test.mjs` 有 3 项既有失败**（v1.0.0 之前就存在，未修复）：
-  根因是 `node:path` 在 win32 上用 `\` 作分隔符，而测试用的是 POSIX 风格假路径
-  （`/srv/harness`、`/srv/own.md`），于是 `join()` 把绝对路径当相对段拼到 cwd 后面，
-  `displayPath` 的 `~` / `$DSH_HOME` 前缀也拼出反斜杠。
-  这是**测试与实现的路径契约不一致**，不是实现 bug。修法应让测试按平台构造路径，
-  或显式声明该套件仅 POSIX。详见 CHANGELOG v1.0.0 §10（含实际值/期望值对照表）。
+- ~~`test/preset-instructions.test.mjs` 有 3 项既有失败~~ **已修复（v1.0.0）**：
+  根因是测试用 POSIX 风格假路径（`/srv/harness`、`/srv/own.md`）—— 对 `path.posix` 是绝对路径，
+  对 `path.win32` 不是，`resolve()` / `join()` 于是拼出 cwd 前缀、`displayPath` 的前缀也拼出反斜杠。
+  这是**测试与实现的路径契约不一致**，不是实现 bug（`lib/` 未改）。修法是让测试用同一套 `path`
+  函数构造期望值（`resolve(tmpdir(), ...)`、`join(root, ...)`），断言口径随平台走而不是绕开断言。
+  现在 `node --test test/` 在两平台都是 95 项全绿（见 CHANGELOG v1.0.6）。
 
 
 ---

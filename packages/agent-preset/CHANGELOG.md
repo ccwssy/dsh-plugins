@@ -2,6 +2,33 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.0.6
+
+**README 与现状对齐：撤掉两条过期告警（LSP 默认清单、「3 项既有失败」），并把回归测试数量改对。**
+
+为什么：`docs/dsh-plugins-dsh-agent-preset-hygiene-requirement.md`（任务 `agent-preset-hygiene`）要求
+本包两平台 `node --test test/` 全绿、README 不留与现状不符的描述。实测 240（Windows）95 项全绿，
+`fail` / `skipped` / `todo` 均为 0 —— 两条告警自 v1.0.0 / v1.0.3 起就不成立，属于**文档分叉**，不是测试红；
+本轮不改 `lib/**`、`presets/**`，也没有用 `skip` / 删断言换绿。
+
+### 改动
+
+- README「已知限制」LSP 条：默认清单由「只有 Go」更正为 v1.0.3 起的五种语言
+  （go / python / typescript / bash / yaml），并写明 `resolveLspServers` 在**声明期**剔除本机缺失项并 warn、
+  全被剔除时整组不挂；`lspServers` 是整体替换默认值的唯一通道；`.cmd` 裸名 ENOENT / 绝对路径 EINVAL 的坑保留。
+- README「已知限制」末尾：`test/preset-instructions.test.mjs` 的「3 项既有失败」改为**已修复事实**
+  （v1.0.0 起测试用 `resolve(tmpdir(), …)` / `join(root, …)` 按平台构造期望值，路径契约本身未变）。
+- README「验证」节：回归测试说明 `13 项全绿` → `95 项全绿`（该数字停在旧的用例数上）。
+- `VERSION` 与 `package.json` 的 `version` 同步升到 `1.0.6`。
+
+### 验证
+
+- 240：`cd packages/agent-preset && node --test test/` → `tests 95` / `pass 95` / `fail 0` /
+  `skipped 0` / `todo 0`，退出码 0（Node `I:\dsh_ops\node\node\node.exe`，v26.13.1）。
+- 无新增依赖；改动范围仅 `README.md`、`CHANGELOG.md`、`VERSION`、`package.json`。
+
+@author 小鱼2
+
 ## v1.0.5
 
 **兼容声明与实现对齐：`engines.dsh` 下界收到 `0.3.0-rc.1`，0.2.x 不再声明支持。**
