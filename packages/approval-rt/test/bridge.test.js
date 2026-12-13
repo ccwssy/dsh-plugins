@@ -7,7 +7,8 @@
  * 把「谁赢」这件事断得死死的。
  *
  * 通知通路（`createNotifier`）另有一组用例：本机回环起桩接收端，验
- * `Authorization` 头带与不带、以及失败分支的日志脱敏（0.3.3）。
+ * `Authorization` 头带与不带、以及失败分支的日志脱敏（0.3.3 的 token，
+ * 0.3.4 起还有 URL 的 userinfo 与非法原串）。
  *
  * @author 小鱼2
  */
@@ -316,6 +317,40 @@ test('超时：走 warn，且 warn 文本不含 token', async () => {
     } finally {
         await stub.close();
     }
+});
+
+test('B1：URL 带 userinfo 时，失败 warn 里凭据整段换成 ***（B3 第一条）', async () => {
+    // 不用桩也不用网络：fetch 在构造请求阶段就拒掉带凭据的 URL，
+    // 那条错误消息正是 0.3.3 把密码拼进日志的路径。
+    const warnings = [];
+    const user = 'rt-operator';
+    const password = 'n0tify-PASS-7d1e';
+    const notify = createNotifier({
+        url: `http://${user}:${password}@127.0.0.1:1/notify`,
+        timeoutMs: 200,
+        logger: { warn: (line) => warnings.push(String(line)) },
+    });
+    assert.equal(await notify({ id: 'u-1' }), false);
+    assert.ok(warnings.length >= 1, '失败必须留痕');
+    const text = warnings.join('\n');
+    assert.equal(text.includes(password), false, 'warn 里不许出现 URL 的密码');
+    assert.equal(text.includes(user), false, 'userinfo 整段都脱敏，用户名也不留');
+    assert.ok(text.includes('***@'), '要保留可诊断的脱敏形态（协议 + ***@ + 主机:端口 + 路径）');
+});
+
+test('B2：URL 解析失败时不回显原串，只报 <无法解析>（B3 第二条）', async () => {
+    const warnings = [];
+    const raw = 'http://[::bad';
+    const notify = createNotifier({
+        url: raw,
+        timeoutMs: 200,
+        logger: { warn: (line) => warnings.push(String(line)) },
+    });
+    assert.equal(await notify({ id: 'u-2' }), false);
+    assert.ok(warnings.length >= 1, '失败必须留痕');
+    const text = warnings.join('\n');
+    assert.equal(text.includes(raw), false, '不得把解析不了的原始 URL 整条拼进 warn');
+    assert.ok(text.includes('<无法解析>'), '给一个明确的可诊断标记，不静默');
 });
 
 test('createApprovalRelay 拒绝没有登记表', () => {

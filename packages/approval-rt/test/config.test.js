@@ -12,8 +12,10 @@ import assert from 'node:assert/strict';
 import {
     Config,
     DEFAULT_CONFIG,
+    MAX_NOTIFY_TOKEN_LENGTH,
     normalizeName,
     normalizeRange,
+    normalizeToken,
     normalizeUrl,
     resolveConfig,
 } from '../lib/config.js';
@@ -66,6 +68,26 @@ test('normalizeUrl 接受空串与 http(s)，其余抛错（静默忽略等于�
     assert.throws(() => normalizeUrl('ftp://example.test/'), /http\/https/);
 });
 
+test('normalizeToken 只收非空无空白字符串，其余抛清晰错误（默认不含明文）', () => {
+    assert.equal(normalizeToken(undefined), '');
+    assert.equal(normalizeToken(null), '');
+    assert.equal(normalizeToken(''), '');
+    assert.equal(normalizeToken('   '), '');
+    assert.equal(normalizeToken('  abc123  '), 'abc123');
+    assert.throws(() => normalizeToken(42), /notifyToken 必须是字符串/);
+    assert.throws(() => normalizeToken('a b'), /空白/);
+    assert.throws(() => normalizeToken('a\nb'), /空白/);
+    assert.throws(() => normalizeToken('x'.repeat(MAX_NOTIFY_TOKEN_LENGTH + 1)), /长度/);
+    assert.equal(normalizeToken('x'.repeat(MAX_NOTIFY_TOKEN_LENGTH)).length, MAX_NOTIFY_TOKEN_LENGTH);
+});
+
+test('notifyToken 默认是空串，且默认值里没有明文凭据', () => {
+    assert.equal(DEFAULT_CONFIG.notifyToken, '');
+    assert.equal(resolveConfig({}).notifyToken, '');
+    assert.equal(resolveConfig({ notifyToken: 'k-1' }).notifyToken, 'k-1');
+    assert.equal(MAX_NOTIFY_TOKEN_LENGTH, 512);
+});
+
 test('Config 校验：类型错误给出 issues，正确输入给出归一化值', () => {
     const badTimeout = Config['~standard'].validate({ timeoutMs: 1 });
     assert.ok(Array.isArray(badTimeout.issues));
@@ -79,4 +101,18 @@ test('Config 校验：类型错误给出 issues，正确输入给出归一化值
     assert.equal(good.issues, undefined);
     assert.equal(good.value.timeoutMs, 30000);
     assert.equal(good.value.serviceName, 'webSubmitApprovals');
+});
+
+test('Config 校验 notifyToken：坏值给 issues（且 issue 文本不回显 token）', () => {
+    const secret = 'leaky-token-value';
+    for (const bad of [123, `${secret} tail`, 'x'.repeat(MAX_NOTIFY_TOKEN_LENGTH + 1)]) {
+        const result = Config['~standard'].validate({ notifyToken: bad });
+        assert.ok(Array.isArray(result.issues), '坏 notifyToken 必须在校验期报出来');
+        for (const issue of result.issues) {
+            assert.equal(String(issue.message).includes(secret), false, 'issue 文本不许回显 token');
+        }
+    }
+    const good = Config['~standard'].validate({ notifyToken: '  ok-token  ' });
+    assert.equal(good.issues, undefined);
+    assert.equal(good.value.notifyToken, 'ok-token');
 });

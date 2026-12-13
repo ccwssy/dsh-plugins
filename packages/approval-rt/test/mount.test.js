@@ -97,6 +97,31 @@ test('宿主可用时：挂载 registry 并以 prepend 接管 approval/request',
     assert.equal(effects.length, 1, '必须注册卸载 effect');
 });
 
+test('挂载日志里的 notifyUrl 同样脱敏：userinfo 换成 ***@', () => {
+    const host = fakeHost();
+    const { ctx, effects } = fakeCtx(host);
+    const lines = [];
+    const original = process.stderr.write;
+    process.stderr.write = (chunk) => {
+        lines.push(String(chunk));
+        return true;
+    };
+    try {
+        apply(ctx, { notifyUrl: 'http://rt-operator:n0tify-PASS-7d1e@127.0.0.1:1/notify' });
+    } finally {
+        process.stderr.write = original;
+        for (const fn of effects) {
+            const disposer = fn();
+            if (typeof disposer === 'function') disposer();
+        }
+    }
+    const text = lines.join('');
+    assert.ok(text.includes('mounted:'), '挂载日志仍要留痕');
+    assert.equal(text.includes('n0tify-PASS-7d1e'), false, '启动日志不许回显 notifyUrl 的凭据');
+    assert.equal(text.includes('rt-operator'), false, 'userinfo 整段都脱敏');
+    assert.ok(text.includes('http://***@127.0.0.1:1/notify'), '诊断信息保留到 协议+主机+路径');
+});
+
 test('挂载失败（已被别人占）时不接管，也不留半截状态', () => {
     const host = fakeHost({ mountResult: { ok: false, reason: 'already-mounted' } });
     const { ctx, registered } = fakeCtx(host);

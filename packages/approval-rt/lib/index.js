@@ -25,7 +25,7 @@
  */
 import { Config, resolveConfig } from './config.js';
 import { PendingApprovals } from './pending.js';
-import { createNotifier, mountApprovalRelay } from './bridge.js';
+import { createNotifier, mountApprovalRelay, redactUrl } from './bridge.js';
 import { createApprovalRegistry } from './registry.js';
 import { pluginVersion } from './version.js';
 
@@ -131,7 +131,8 @@ export function apply(ctx, config) {
         ' on the web-submit listener' +
         ' timeoutMs=' + options.timeoutMs +
         ' retentionMs=' + options.retentionMs +
-        ' notify=' + (options.notifyUrl === '' ? 'off' : options.notifyUrl) +
+        // notifyUrl 允许带 userinfo，这一行会进 profile 加载日志：同样脱敏。
+        ' notify=' + (options.notifyUrl === '' ? 'off' : redactUrl(options.notifyUrl)) +
         ' version=' + pluginVersion(),
     );
 }

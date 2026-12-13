@@ -145,6 +145,10 @@ curl -s http://127.0.0.1:19912/approvals/health
 | `notifyToken` | `''` | — | 可选：通知请求的 Bearer 凭据。**空 = 不带 `Authorization` 头**（与 0.3.2 逐字一致）。非空时带 `Authorization: Bearer <token>`；含空白或超 512 字符直接报错，不回退 |
 | `publicUrl` | `''` | — | 对外展示用的地址（可选） |
 
+**`notifyUrl` 的凭据不进日志**（0.3.4 起）：失败告警与挂载日志里的地址一律降级成
+`http://***@host:port/path`（userinfo 整段换成 `***`），解析不了的只报 `<无法解析>`，
+不回显原串。诊断到「协议 + 主机 + 端口 + 路径」为止。
+
 **宿主监听没起来时本插件不接管**（fail closed，见下节）。
 
 ## 操作者怎么用
