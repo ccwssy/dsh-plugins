@@ -545,6 +545,18 @@ export async function apply(ctx, config) {
     return void 0;
   }
   const credentialReady = rpcClient.credentialReady;
+
+  // 预热凭据：同机桥（a2a-bridge）是独立进程，0.3.0 起的回环面探活要签名
+  // cookie，而插件原本只在「有人投递」时才懒换凭据 —— 桌面版尤其致命：
+  // Electron 主进程的内存里握着启动令牌，外部既不落盘也读不到，桥永远等不到
+  // 那份 cookie 落盘。这里在 web 服务就绪后主动换一次，失败重试 4 次。
+  function warmCredential(attempt = 0) {
+    credentialReady().catch(() => {
+      if (attempt < 4) setTimeout(() => warmCredential(attempt + 1), 2000);
+    });
+  }
+  setTimeout(() => warmCredential(), 1500);
+
   const rpc = rpcClient.rpc;
   const allowUnsupported = resolveAllowUnsupported(config);
 
