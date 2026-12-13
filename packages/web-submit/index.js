@@ -39,7 +39,12 @@
 import z from "@deepseek-ai/schemastery";
 import { pluginVersion } from "./a2a.js";
 import { guardStateChangingRequest, isLoopbackHost } from "./security-gates.js";
-import { compareVersions, parseVersion, satisfiesDsh } from "./lib/compare.js";
+import {
+  SUPPORTED_DSH_RANGE,
+  compareVersions,
+  parseVersion,
+  satisfiesDsh,
+} from "./lib/compare.js";
 import { DSH_ALIAS_PACKAGES, detectDshVersion, isDshManifest } from "./lib/status.js";
 import { CODE_ENDPOINT_UNAVAILABLE, createRpcClient } from "./lib/rpc.js";
 import { resolveAllowUnsupported, resolveRoutes } from "./lib/apply-config.js";
@@ -54,11 +59,11 @@ export const inject = ["webServer"];
 /**
  * Verified dsh range. dsh's own plugin loader evaluates the same constraint
  * from this package's `dsh.engines.dsh` and refuses an incompatible install,
- * so this constant is the single source for both the manifest range and the
- * runtime check below (which catches a host that changed under an installed
- * plugin).
+ * so the constant in ./lib/compare.js is the single source for both the
+ * manifest range and the runtime check below (which catches a host that
+ * changed under an installed plugin).
  */
-export const SUPPORTED_DSH_RANGE = ">=0.2.1-alpha.4 <0.3.0";
+export { SUPPORTED_DSH_RANGE };
 
 /**
  * `.volatile()` makes a settings-card write take effect without re-mounting the
@@ -86,6 +91,14 @@ export function readVolatile(ref) {
 export const API_TRANSPORT = "api";
 
 /**
+ * 0.6.x 的缺省取值，也是 0.7.0 之后仍留在老 profile 里的常见写法。
+ *
+ * 从 0.9.5 起它和 `api` 一样静默：Config 缺省值本身就是它，未配置的 profile
+ * 会读到同一个字符串，因此对它告警等于「每次启动都对没配错的人喊一声」。
+ */
+const LEGACY_DEFAULT_TRANSPORT = "auto";
+
+/**
  * Build the one-shot notice for a transport setting this version no longer
  * honours.
  *
@@ -99,6 +112,10 @@ export const API_TRANSPORT = "api";
  * said **once per process** — a warn on every health probe would be noise, and
  * the health payload already reports the truth (`transport: "api"`).
  *
+ * The one exception is `auto`: it is the 0.6.x default, so an unconfigured
+ * profile reads back exactly that value. Warning about the default is not
+ * honesty, it is noise on every start, and 0.9.5 treats it like `api`.
+ *
  * @param options.warn - sink for the line (tests inject a collector).
  * @returns `(configured) => boolean` — true when a warning was emitted.
  */
@@ -108,7 +125,10 @@ export function createTransportNotice(options = {}) {
   return function noticeTransport(configured) {
     if (sent) return false;
     const value = typeof configured === "string" ? configured.trim() : "";
-    if (value === "" || value.toLowerCase() === API_TRANSPORT) return false;
+    const normalized = value.toLowerCase();
+    if (normalized === "" || normalized === API_TRANSPORT || normalized === LEGACY_DEFAULT_TRANSPORT) {
+      return false;
+    }
     sent = true;
     warn(
       'dsh-web-submit: transport "' + value + '" is ignored — this plugin only ' +
@@ -183,7 +203,7 @@ export const Config = z.object({
    * (see createTransportNotice). Still volatile: a stale settings-card write
    * must stay harmless rather than remounting the plugin.
    */
-  transport: applyVolatile(z.string().default("auto")),
+  transport: applyVolatile(z.string().default("api")),
   /** URL prefix of the A2A v1.0 surface mounted next to /x. */
   a2aPrefix: z.string().default("/a2a"),
   /** Mount the A2A surface at all; /x keeps working either way. */
@@ -487,7 +507,38 @@ export async function apply(ctx, config) {
       return protocol + "//127.0.0.1:" + ctx.webServer.port;
     },
     getConnection: () => ctx.get("connection") ?? ctx.root?.get?.("connection"),
+    getLaunchToken: () => launchTokenFromEntryUrl(),
   });
+
+  /**
+   * 取本进程的启动令牌（0.3.0 起 /api 只认它换来的 version-2 cookie）。
+   *
+   * 令牌只活在 host-authentication-token 的 BrowserAuth 实例里，插件拿不到；
+   * 但 harness 打印登录 URL、桌面版取登录链接走的都是 `webserver/entry-url`
+   * 事件 —— 注册在该事件上的 auth 插件会把带 `?token=` 的根 URL 推进 entries。
+   * 这里复用同一条事件，是官方口径里唯一不落盘的取法。
+   */
+  function launchTokenFromEntryUrl() {
+    const webServer = ctx.get?.("webServer") ?? ctx.webServer;
+    if (webServer === void 0) return void 0;
+    const protocol = webServer.protocol ?? "http:";
+    const entries = [];
+    try {
+      ctx.emit(webServer, "webserver/entry-url", protocol + "//127.0.0.1:" + webServer.port, entries);
+    } catch {
+      return void 0;
+    }
+    for (const entry of entries) {
+      if (typeof entry?.url !== "string") continue;
+      try {
+        const token = new URL(entry.url).searchParams.get("token");
+        if (token !== null && token !== "") return token;
+      } catch {
+        // 条目里的 url 不合法就跳过，继续找下一个。
+      }
+    }
+    return void 0;
+  }
   const credentialReady = rpcClient.credentialReady;
   const rpc = rpcClient.rpc;
   const allowUnsupported = resolveAllowUnsupported(config);

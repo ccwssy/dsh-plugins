@@ -1,3 +1,23 @@
+## 0.9.5
+
+**适配 dsh 0.3.x：`/api` 凭据改从启动令牌现换。**
+
+dsh 0.3.0 把登录令牌从 connection 服务挪进了 `dsh-host-authentication-token` 的
+BrowserAuth 实例，插件拿不到 `connection.authenticatedUrl`，于是 0.9.4 直接判定
+「不需要凭据」返回 false —— 之后每次 `/api` 调用都 401，`health.credential`
+永远停在 `pending`，投递接口 `POST /x/headless` 回 500
+`/api/session.create returned HTTP 401`。
+
+- 取令牌改走 harness 自己那条路：`webserver/entry-url` 事件里认证插件会 push
+  带 `?token=` 的根 URL，本插件复用同一事件取出令牌（不落盘、不加配置项）。
+- 换凭据仍用同一个 `/connect?interactions=answer`：0.3.x 回 302 + version-2
+  cookie，0.2.x 由 `connection.authenticatedUrl` 拼 URL，两条路并存。
+- `peerDependencies.@deepseek-ai/dsh` 上限放到 `<0.4.0`：已在 0.3.0-rc.1 实测
+  派工链路（投递→会话→turn/end）通过。
+
+验证（本机 0.3.0-rc.1）：`POST /x/headless` 200 且返回 sessionId；桥派工
+`engine=bridge`、`visibleInUi=true`。
+
 # Changelog
 
 本仓库是 `deepseek-ai/dsh-web-submit` 的 fork（维护者维护）。版本号跟随插件自身 `package.json`。
