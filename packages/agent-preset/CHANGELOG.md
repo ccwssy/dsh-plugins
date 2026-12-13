@@ -2,6 +2,26 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.0.5
+
+**兼容声明与实现对齐：`engines.dsh` 下界收到 `0.3.0-rc.1`，0.2.x 不再声明支持。**
+
+v1.0.4 把 preset 行从 `tool-executor-*` 换成 `tool-registry-*`（`@deepseek-ai/dsh-tool-registry-native`
+首个发布版本是 `0.2.3-alpha.3`，0.2.2 及更早已无该包可解析），但 `package.json` 的
+`dsh.engines.dsh` / `peerDependencies` 仍写着 `>=0.2.2-rc.1` —— 结果是在 0.2.x 上 dsh 不做拦截、
+装得上、挂载时才失败（行 `never started`），失败面比版本门更晚、更难查。
+
+### 改动
+
+- 范围声明改到**顶层 `engines.dsh`**：`dsh-app-boot` 的 `evaluatePluginCompatibility` 只读
+  `manifest.engines.dsh`，此前写在 `dsh.engines.dsh` 一直不被读取（真正生效的只有 peerDependencies）。
+- 顶层 `engines.dsh` 与 `peerDependencies.@deepseek-ai/dsh` 同步为 `>=0.3.0-rc.1 <0.4.0`（两处必须逐字相等）。
+- `VERSION` 补齐 1.0.4 漏改（此前停在 1.0.3），现与 `package.json` 同步为 1.0.5。
+- 新增 `test/compat-engines.test.mjs` 三条不变量：两处范围逐字相等、下界不低于 0.3.0-rc.1、
+  preset 里 `tool-executor-*` 零命中且 `tool-registry-*` 至少一行。
+
+@author 喵
+
 ## v1.0.4
 **适配 dsh 0.3.0-rc.1：执行器行从 `tool-executor-*` 迁移到 `tool-registry-*`。**
 dsh 0.3.0-rc.1 起 npm 不再发布 `@deepseek-ai/dsh-tool-executor-native` /
