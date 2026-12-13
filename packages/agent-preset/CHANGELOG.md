@@ -2,6 +2,20 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.0.4
+**适配 dsh 0.3.0-rc.1：执行器行从 `tool-executor-*` 迁移到 `tool-registry-*`。**
+dsh 0.3.0-rc.1 起 npm 不再发布 `@deepseek-ai/dsh-tool-executor-native` /
+`@deepseek-ai/dsh-tool-executor-ptc`（两包停在 0.2.3-alpha.2），改由 dsh-base 统一挂
+`@deepseek-ai/dsh-tool-registry-native` / `tool-registry-ptc`。预设若继续声明旧行，
+SDK / headless 会话在 `session/working-directory/set` 时会拿到
+`tool-executor-*: never started`，A2A 桥、CLI 派工整条链路失败（实测 2026-12-13 /
+aio-servers，dsh-web 本身不受影响）。
+### 改动
+- `presets/qingyu/agent.cordis.yml`：the-wire 两行改为 `tool-registry-native`（默认启用）
+  / `tool-registry-ptc`（默认禁用），行注释不变。
+- `lib/index.js`：`PRESENTATION_ROWS` 同步为 registry 行 id，presentation 翻转逻辑不变。
+- `test/instructions.test.mjs`：presentation 断言同步到新行 id（91 个断言全过）。
+
 ## v1.0.3
 
 **LSP 从「只 go」扩到 py / ts / bash / yaml，且一份配置跨平台：`${npmRoot}` 占位符 + 部署期剔除。**

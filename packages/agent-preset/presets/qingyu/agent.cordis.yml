@@ -446,11 +446,11 @@
 # PTC remains the right choice when the roster fans out instead: with MCP
 # servers mounted, its SDK replaces dozens of definitions and the trade inverts.
 # Set `presentation: ptc` in the profile patch for that; nothing here changes.
-- id: tool-executor-native
-  name: '@deepseek-ai/dsh-tool-executor-native'
+- id: tool-registry-native
+  name: '@deepseek-ai/dsh-tool-registry-native'
 
-- id: tool-executor-ptc
-  name: '@deepseek-ai/dsh-tool-executor-ptc'
+- id: tool-registry-ptc
+  name: '@deepseek-ai/dsh-tool-registry-ptc'
   disabled: true
 
 # ── LSP：精确代码导航 ───────────────────────────────────────────────────────

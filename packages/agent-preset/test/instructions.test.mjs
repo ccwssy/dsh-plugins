@@ -207,16 +207,16 @@ test('pagedToolPatterns reach the row as a copy, not an alias', () => {
 /** Rows carrying both executors, as the composition declares them. */
 const rowsWithExecutors = () => [
   { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: 'x' } },
-  { id: 'tool-executor-native', name: '@deepseek-ai/dsh-tool-executor-native' },
-  { id: 'tool-executor-ptc', name: '@deepseek-ai/dsh-tool-executor-ptc', disabled: true },
+  { id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native' },
+  { id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc', disabled: true },
 ]
 
 const executorsOf = overrides =>
   applyPresetOverrides(rowsWithExecutors(), resolveConfig(overrides))
-    .filter(r => r.id === 'tool-executor-native' || r.id === 'tool-executor-ptc')
+    .filter(r => r.id === 'tool-registry-native' || r.id === 'tool-registry-ptc')
 
 test('exactly one executor is live, and it is the selected one', () => {
-  for (const [presentation, liveId] of [['native', 'tool-executor-native'], ['ptc', 'tool-executor-ptc']]) {
+  for (const [presentation, liveId] of [['native', 'tool-registry-native'], ['ptc', 'tool-registry-ptc']]) {
     const rows = executorsOf({ presentation })
     const live = rows.filter(r => r.disabled !== true)
     assert.equal(live.length, 1, `${presentation} must leave exactly one executor live`)
@@ -226,14 +226,14 @@ test('exactly one executor is live, and it is the selected one', () => {
 
 test('the default presentation is native', () => {
   const live = executorsOf(undefined).filter(r => r.disabled !== true)
-  assert.deepEqual(live.map(r => r.id), ['tool-executor-native'])
+  assert.deepEqual(live.map(r => r.id), ['tool-registry-native'])
 })
 
 test('switching presentation back to ptc is a config change, not an edit', () => {
   // A deployment with an MCP fan-out flips one key; nothing in the composition
   // or the prompt filter has to move.
   const live = executorsOf({ presentation: 'ptc' }).filter(r => r.disabled !== true)
-  assert.deepEqual(live.map(r => r.id), ['tool-executor-ptc'])
+  assert.deepEqual(live.map(r => r.id), ['tool-registry-ptc'])
 })
 
 // ── fold keys reach the paging row (0.5.0) ──────────────────────────────────
