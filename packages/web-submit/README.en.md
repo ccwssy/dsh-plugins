@@ -24,7 +24,7 @@ channel left, a one-option picker changes nothing.)
 3. **Unattended runs must pass `permission`** (or set `defaultPermission` in the plugin config);
    otherwise an approval step stalls waiting for a human. Decide success from `turn/end` →
    `reason.kind`, not from the HTTP 200 at submit time.
-4. **Only dsh `>=0.2.1-alpha.4 <0.3.0` is supported**: dsh refuses to install the plugin outside
+4. **Only dsh `>=0.2.1-alpha.4 <0.4.0` is supported**: dsh refuses to install the plugin outside
    that range, and submissions answer `409` at runtime (`health.compatible` tells you directly).
 
 The sections below cover endpoints → install → usage in that order.
@@ -122,17 +122,23 @@ itself once `health` answers again.
 
 It can do what an external CLI cannot: mint the `/api` credential from the process launch token.
 
-- **dsh >= 0.2.1-alpha.4** — `/api` is fenced by `Connection.admit()` and requires
-  the signed browser/API cookie. The launch token is process-local and never
-  written to disk, so the plugin asks the `connection` service for the tokenized
-  URL (`HostConnectionService.authenticatedUrl`), exchanges it once at
-  `GET /connect?token=...&interactions=answer`, and replays the resulting cookie
-  on every `/api` request. A 401 drops the cookie and re-exchanges once.
-- **older 0.2.x** — `/api` is open on loopback; the exchange is skipped
-  automatically and requests go out bare.
+- **dsh >= 0.3.0** — `/api` only accepts a version-2 cookie
+  (`GET /connect?interactions=answer&token=<launch-token>`), and the launch token
+  stays inside the process. The plugin reads it from the `webserver/entry-url`
+  event (the same hook the harness uses to print its login URL), exchanges it
+  once, and replays the cookie on every `/api` request. A 401 drops it and
+  re-exchanges once.
+- **dsh 0.2.x** — the plugin asks the `connection` service for
+  `authenticatedUrl`; the oldest loopback-open builds skip the exchange entirely.
 
-The credential comes from inside the process, so nothing is configured by hand
-and no token has to be copied around.
+**The minted cookie is also written to disk for the co-located bridge**:
+`$DSH_HOME/storages/dsh-web-submit/cookie` (file 0600, directory 0700).
+`a2a-bridge` is a separate process and cannot reach the in-process token (a
+Windows desktop build has no journalctl either), so it reads that file under the
+same `DSH_HOME`. A failed write never breaks this process's own delivery. On
+startup the stale file is removed (a previous process's cookie is useless to the
+new one) and the credential is warmed 1.5 s later — so a desktop build no longer
+needs an incoming dispatch before the bridge can see it.
 
 `health.credential` reports the **true current state**: `pending` only when this
 process never obtained a cookie; once one is minted (including a successful 401
@@ -148,7 +154,7 @@ envelope this harness uses, so either generation works.
 
 ## Supported dsh versions
 
-**Supported range: `>=0.2.1-alpha.4 <0.3.0`** (tested on `0.2.1-alpha.4`, `0.2.1-rc.2`, `0.2.2-rc.1`, `0.2.2-rc.3` and `0.2.2-rc.4`; note: 0.2.2-rc.3 changed the `session.page` over-cut error text to `session history cut N exceeds <cursor>` — v0.2.11 matches both formats; 0.2.2-rc.4 appends a `session/title` event at the end of the event stream).
+**Supported range: `>=0.2.1-alpha.4 <0.4.0`** (tested on `0.2.1-alpha.4`, `0.2.1-rc.2`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5` and `0.3.0-rc.1`; note: 0.2.2-rc.3 changed the `session.page` over-cut error text to `session history cut N exceeds <cursor>` — v0.2.11 matches both formats; 0.2.2-rc.4 appends a `session/title` event at the end of the event stream).
 Outside it, two gates refuse the work:
 
 1. **Install/startup, enforced by dsh itself**: `package.json`'s `dsh.engines.dsh` is evaluated by
@@ -165,7 +171,7 @@ Outside it, two gates refuse the work:
 |---|---|---|---|
 | `0.2.1-alpha.4` / `0.2.1-rc.2` | Signed cookie required; the plugin mints it in-process from the launch token | typert endpoints `session/create`, `session/prompt`; arguments wrapped as `args.request`; history via `session.page` (`address` + `throughSeq`) | Verified end to end |
 | `< 0.2.1-alpha.4` | `/api` is open on loopback; the exchange is skipped | dotted endpoints `session.create`, `session.prompt`; arguments at the payload top level; history via `session.history` | **Not supported**: the probe branch remains in code, but the manifest makes dsh refuse the install |
-| `>= 0.3.0` | not verified | not verified | **Not supported**: widen after testing |
+| `0.3.0-rc.1` | `/api` only accepts a version-2 cookie; the plugin mints it from the launch token in the `webserver/entry-url` event and writes it to disk for the co-located bridge | same endpoints/params as 0.2.x (`session/create` + `args.request`); every `/x/headless` endpoint (health, submit, status) now needs the cookie | end-to-end verified (2026-12-13); upper bound widened to `<0.4.0` |
 
 `GET /x/headless/health` reports `transport` (a constant `"api"` since 0.7.0), `dshVersion`,
 `supportedDsh` and `compatible` (`compatible: null` means the version is unknown).
