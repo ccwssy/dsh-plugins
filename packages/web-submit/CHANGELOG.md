@@ -1240,3 +1240,19 @@ Go 桥与 `ask-peer.*` / `ask-to-hermes.*` 那一层外壳脚本。
 `session/prompt`(`request: { requestId, sessionId, mode: queue|steer, content }`)、
 `session/page`(`request: { address, throughSeq, maxMessages }`),响应封套为
 `{type:"server-response", rpcId, result:{ok, value}}`。
+
+## 0.9.5（续）
+
+**`transport` 默认值改为 `api`，`auto` 与 `api` 同等静默。**
+
+0.7.0 起插件只讲 api，但仍对 profile 里残留的 `transport: auto` 每次启动喊一句
+`transport "auto" is ignored`——而 `auto` 正是 0.6.x 的缺省值，等于对没配错的人
+每次启动都报警。
+
+- `Config.transport` 缺省值由 `auto` 改为 `api`；
+- `auto`（大小写不敏感）不再触发一次性 warn，`gateway` 等仍会 warn 一次；
+- `SUPPORTED_DSH_RANGE` 收敛到 `lib/compare.js` 单一来源，`satisfiesDsh()` 改为
+  解析该范围（`>=a <b`，低含高不含），避免范围常量与判定逻辑两处硬编码漂移。
+
+验证：`node --test` 8 个测试文件全绿；0.3.0-rc.1 实例启动日志不再出现
+`transport "auto" is ignored`。
