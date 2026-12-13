@@ -1,5 +1,34 @@
 # CHANGELOG — dsh-approval-rt
 
+## 0.3.4 (2026-12-13)
+
+**notify 失败日志里的 URL 脱敏**：按 `docs/dsh-plugins-dsh-notify-url-redact-requirement.md`
+修正 0.3.3 自陈的漏洞。
+
+0.3.3 的失败分支把 `fetch` 的错误消息原样写进 `warn`，而那条消息会把 URL **整条**
+拼进去 —— `notifyUrl` 配成 `http://user:pass@host/path` 时密码明文进日志；
+URL 填错时非法原串也照样进日志。0.3.3 的 token 脱敏断言对此**无感**：URL 里的
+密码与 `notifyToken` 是两个不同字符串。
+
+### 修正
+
+- 新增 `redactUrl()`（`lib/bridge.js` 导出）：把 URL 降级成
+  `http://***@host:port/path` —— userinfo 整段换成 `***`，其余照留；
+  解析不了时只给 `<无法解析>`，绝不回显原串。
+- `notify` 失败分支的 `warn` 改为 `notify failed: <脱敏地址> — <脱敏后的错误消息>`：
+  目标地址一律以脱敏形态出现，错误消息先按原串替换、再用 `scheme://…@` 宽匹配兜底。
+- 挂载日志（`mounted: … notify=<url>`）沿用同一函数 —— 那一行会进 profile
+  加载日志，`notifyUrl` 带凭据时同样是泄露面。
+
+发送行为、超时语义、`notifyUrl` 的校验（仍只收 http/https）**零变化**。
+
+### 测试
+
+`test/bridge.test.js` 新增两条（先在 0.3.3 上跑红再修）：带凭据 URL 失败后
+`warn` 不含密码与用户名、含 `***@`；非法 URL 失败后 `warn` 不含原串、含
+`<无法解析>`。`test/mount.test.js` 新增一条锁挂载日志。0.3.3 的 token
+脱敏断言逐字保留，未替换。
+
 ## 0.3.3 (2026-12-13)
 
 **主动通知可带凭据**：按 `docs/dsh-plugins-dsh-notify-token-requirement.md` 实现。

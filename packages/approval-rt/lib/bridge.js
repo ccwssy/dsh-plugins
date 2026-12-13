@@ -118,6 +118,50 @@ export function mountApprovalRelay(options = {}) {
     return { dispose, state: relay.state, relay };
 }
 
+/** URL 解析不出来时的替身：只报「解析不了」，绝不回显原串。 */
+const UNPARSEABLE_URL = '<无法解析>';
+
+/**
+ * 把 URL 降级成可安全写进日志的形态：`http://***@host:port/path`。
+ *
+ * `notifyUrl` 允许带 userinfo（`http://user:pass@host/path`），而 fetch 的两条
+ * 失败消息都会把 URL **原样**拼进去（带凭据 → `Request cannot be constructed
+ * from a URL that includes credentials: <原串>`；填错 → `Failed to parse URL
+ * from <原串>`），密码与内网拓扑就跟着落进日志。这里只留「协议 + 主机 + 端口
+ * + 路径」，够判断是哪一跳出问题，不含凭据；解析不出来时连主机都没有，
+ * 只给 {@link UNPARSEABLE_URL}。
+ *
+ * @param raw - 原始 URL。
+ * @returns 脱敏后的形态。
+ */
+export function redactUrl(raw) {
+    let parsed;
+    try {
+        parsed = new URL(raw);
+    } catch {
+        return UNPARSEABLE_URL;
+    }
+    const userinfo = parsed.username !== '' || parsed.password !== '' ? '***@' : '';
+    return parsed.protocol + '//' + userinfo + parsed.host + parsed.pathname;
+}
+
+/**
+ * 把失败消息里的 URL 也过一遍脱敏。
+ *
+ * 先按本插件持有的原串整条替换（解析不了就换成标记），再用宽匹配兜住
+ * 消息里以别的形态出现的 userinfo —— 脱敏不许依赖「fetch 逐字回显」这个
+ * 未写进文档的细节。
+ *
+ * @param message - 原始失败消息。
+ * @param raw - 本插件持有的原始 URL。
+ * @returns 可直接写进日志的文本。
+ */
+function scrubUrlInMessage(message, raw) {
+    let text = String(message);
+    if (raw !== '') text = text.split(raw).join(redactUrl(raw));
+    return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]+@/gi, '$1***@');
+}
+
 /**
  * 推送请求快照给主控（`notifyUrl`）。
  *
@@ -154,7 +198,12 @@ export function createNotifier(options = {}) {
             }
             return true;
         } catch (error) {
-            logger?.warn?.('dsh-approval-rt: notify failed: ' + String(error?.message ?? error));
+            // 目标地址一律以脱敏形态出现，失败消息也先过一遍脱敏：凭据/内网
+            // 地址属于「泄露时最致命、诊断时最不需要」的部分。
+            logger?.warn?.(
+                'dsh-approval-rt: notify failed: ' + redactUrl(url) +
+                ' — ' + scrubUrlInMessage(error?.message ?? error, url),
+            );
             return false;
         }
     };
