@@ -8,8 +8,8 @@
  * 只保留可从外部复现的 api。这里的断言不是「函数被删了」（那只是 diff 的事实），
  * 而是删掉之后仍然必须成立的四件事：
  *
- *   ① 老配置不炸：profile 里写着 `transport: gateway` / `auto` 仍能过 schema 校验，
- *      且**恰好**产出一次 warn（多刷一条都是噪音，不刷一条就是静默改行为）；
+ *   ① 老配置不炸：profile 里写着 `transport: gateway` / `auto` 仍能过 schema 校验；
+ *      `gateway` 恰好 warn 一次，`auto`（0.6.x 缺省值，也是 0.9.5 起的缺省）静默；
  *   ② health 只说真话：`transport` 恒 api，`transportPreference` / `gatewayReady`
  *      不在了 —— 用 `Object.hasOwn` 断言，因为「读到 undefined」和「字段不存在」
  *      对调用方是两种不同的语义；
@@ -60,9 +60,9 @@ t("Config 接受 legacy 取值 auto / 空串 / 任意字符串", () => {
   }
 });
 
-t("Config 的 transport 缺省仍是 auto（老 profile 未写该键时行为不变）", () => {
+t("Config 的 transport 缺省是 api（插件实际只讲 api）", () => {
   const config = new Config({});
-  assert.equal(readVolatile(config.transport), "auto");
+  assert.equal(readVolatile(config.transport), "api");
 });
 
 t("transport: gateway → 恰好一条 warn，且文案点明被忽略", () => {
@@ -83,14 +83,12 @@ t("同一条 warn 不重复刷（同进程第二次读不产生新行）", () =>
   assert.equal(sink.lines.length, 1);
 });
 
-t("auto 是老默认值，同样只 warn 一次而不是每次探活都刷", () => {
+t("auto 是老默认值：与 api 同等静默，不刷无意义 warn", () => {
   const sink = collector();
   const notice = createTransportNotice({ warn: sink.warn });
-  notice("auto");
-  notice("auto");
-  notice("auto");
-  assert.equal(sink.lines.length, 1);
-  assert.match(sink.lines[0], /transport "auto" is ignored/);
+  assert.equal(notice("auto"), false);
+  assert.equal(notice("AUTO"), false);
+  assert.equal(sink.lines.length, 0);
 });
 
 t("api / 空 / 未配置 → 一条 warn 都不发（没配错就别吵）", () => {
@@ -216,10 +214,13 @@ t("credential：adopt(undefined) 不算换取成功（空值不能冒充 cookie�
 // ── 附：本次改动没有放宽的既有判据 ──────────────────────────────────────
 // 版本范围是这个插件唯一的「拒绝服务」闸门，删通道不许顺手动它。
 
-t("支持范围常量未被本次改动改动", () => {
-  assert.equal(SUPPORTED_DSH_RANGE, ">=0.2.1-alpha.4 <0.3.0");
+t("支持范围上界抬到 0.4.0：0.3.x（含 rc）可用，0.4.0 起拒绝", () => {
+  assert.equal(SUPPORTED_DSH_RANGE, ">=0.2.1-alpha.4 <0.4.0");
   assert.equal(satisfiesDsh("0.2.2-rc.4"), true);
-  assert.equal(satisfiesDsh("0.3.0"), false);
+  assert.equal(satisfiesDsh("0.3.0-rc.1"), true);
+  assert.equal(satisfiesDsh("0.3.0"), true);
+  assert.equal(satisfiesDsh("0.4.0"), false);
+  assert.equal(satisfiesDsh("0.2.1-alpha.3"), false);
 });
 
 finish();

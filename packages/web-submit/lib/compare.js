@@ -63,7 +63,43 @@ function comparePrerelease(left, right) {
 
 /** Whether a dsh version falls inside SUPPORTED_DSH_RANGE. */
 export function satisfiesDsh(version) {
-  const low = compareVersions(version, "0.2.1-alpha.4");
-  const high = compareVersions(version, "0.3.0");
-  return low !== void 0 && high !== void 0 && low >= 0 && high < 0;
+  const verdict = satisfiesRange(version, SUPPORTED_DSH_RANGE);
+  return verdict === undefined ? false : verdict;
+}
+
+/**
+ * 0.3.0 起插件的 /api 凭据改由进程启动令牌换取（0.2.x 用连接服务的
+ * authenticatedUrl），故上界抬到 0.4.0：0.3.x 全系列都要能装。
+ *
+ * 这里是范围的**唯一来源**：package.json 的 `dsh.engines.dsh` 与 peerDependencies
+ * 抄同一串，index.js re-export 给 health/report 用。
+ */
+export const SUPPORTED_DSH_RANGE = ">=0.2.1-alpha.4 <0.4.0";
+
+/**
+ * 判定 `>=a <b` 形式的区间（低含、高不含）。
+ *
+ * 只认这一种形态：插件只支持自己写的范围，解析不了就返回 undefined
+ * （调用方按「未知」处理，不误判成不兼容）。
+ *
+ * @param version - 被测版本。
+ * @param range - `>=a <b`、`>=a` 或 `<b`。
+ * @returns 是否满足；range/version 无法解析时 undefined。
+ */
+export function satisfiesRange(version, range) {
+  const parts = String(range ?? "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return void 0;
+  let low;
+  let high;
+  for (const part of parts) {
+    if (part.startsWith(">=")) low = part.slice(2);
+    else if (part.startsWith("<")) high = part.slice(1);
+    else return void 0;
+  }
+  if (parseVersion(version) === void 0) return void 0;
+  if (low !== void 0 && parseVersion(low) === void 0) return void 0;
+  if (high !== void 0 && parseVersion(high) === void 0) return void 0;
+  const above = low === void 0 ? true : compareVersions(version, low) >= 0;
+  const below = high === void 0 ? true : compareVersions(version, high) < 0;
+  return above && below;
 }
