@@ -36,7 +36,7 @@ export function apply(ctx, config) {
     const options = resolveConfig(config);
 
     // 每个 live 状态用一份独立计数；session 结束即释放，避免跨会话串味。
-    /** @type {WeakMap<object, {count: number, last?: ReturnType<typeof readAssistantRecord>, seq: number}>} */
+    /** @type {WeakMap<object, {count: number, dry: number, last?: ReturnType<typeof readAssistantRecord>, seq: number}>} */
     const states = new WeakMap();
     /** 单调递增的消息 id 序号，只为本进程内的 pending 去重服务。 */
     let messageIdCounter = 0;
@@ -44,7 +44,7 @@ export function apply(ctx, config) {
     const stateOf = (session) => {
         let state = states.get(session);
         if (state === undefined) {
-            state = { count: 0, last: undefined, seq: 0 };
+            state = { count: 0, dry: 0, last: undefined, seq: 0 };
             states.set(session, state);
         }
         return state;
@@ -64,15 +64,16 @@ export function apply(ctx, config) {
             const state = stateOf(session);
             // 新一轮开始：续跑计数归零，上一轮的判定事实作废。
             state.count = 0;
+            state.dry = 0;
             state.last = undefined;
             state.seq = event.data?.turn ?? 0;
         }
     });
 
     ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
-        if (!options.enabled) return;
-
         const state = stateOf(agent.session);
+        // 快速定位用的现场事实；两条既有日志里的 where 另有固定格式，不共用。
+        const at = `turn=${turn}, step=${state.last?.step}`;
         const decision = decideResume({
             enabled: options.enabled,
             aborted: signal?.aborted === true,
@@ -81,15 +82,35 @@ export function apply(ctx, config) {
             resumeCount: state.count,
             maxResume: options.maxResume,
         });
-        if (!decision.resume) return;
+        if (!decision.resume) {
+            // v0.3.0：历史上这四种原因（禁用 / 被 abort / 没命中特征词 / 续跑到上限）
+            // 共用一条静默 return，运维只能看到「turn 结束、活没干」，无法区分
+            // 「护栏本不该拦」和「模型确实在空转」。只给这四种开口：其余原因
+            // （has-tool-call / done-claimed …）是多数 turn 的正常结局，逐条打日志
+            // 只会把真正的信号淹没。
+            if (decision.why === 'max-resume-reached') {
+                process.stderr.write(`${LOG_PREFIX} 续跑额度已耗尽（why=max-resume-reached, maxResume=${options.maxResume}, resumeCount=${state.count}, ${at}）\n`);
+            } else if (decision.why === 'disabled' || decision.why === 'aborted' || decision.why === 'no-promise') {
+                process.stderr.write(`${LOG_PREFIX} 未续跑（why=${decision.why}, ${at}）\n`);
+            }
+            return;
+        }
 
         const attempt = state.count + 1;
         // 日志文案格式固定，外部验收脚本依赖这一行，不要改。
         const where = `turn=${turn}, step=${state.last?.step}, reason=最后一步无 tool call`;
 
         // dryRun：只留痕不注入，供统计命中率（观测先于执行）。
+        // dry-run 不消耗真实额度，所以用独立的 dry 计数回答「真实运行到第几次
+        // 会被耗尽拦下」—— 否则 dryRun 下永远打「本应第 1 次」，耗尽永不现形。
         if (options.dryRun) {
-            process.stderr.write(`${LOG_PREFIX} [dry-run] 本应第 ${attempt} 次续跑（${where}）\n`);
+            state.dry += 1;
+            if (state.dry > options.maxResume) {
+                // dry-run 不消耗额度，真实运行会续跑到上限才耗尽，故已续跑次数 = 上限。
+                process.stderr.write(`${LOG_PREFIX} [dry-run] 本应已耗尽续跑额度（why=max-resume-reached, maxResume=${options.maxResume}, resumeCount=${options.maxResume}, ${at}）\n`);
+                return;
+            }
+            process.stderr.write(`${LOG_PREFIX} [dry-run] 本应第 ${state.dry} 次续跑（${where}）\n`);
             return;
         }
 
