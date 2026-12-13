@@ -18,7 +18,7 @@
    —— 那个子命令由 dsh CLI 在插件加载之前就解析完了,插件无权介入。
 3. **无人值守必须带 `permission`**(或在插件配置里设 `defaultPermission`),否则遇到审批会挂起等人点;
    判成败看事件流里 `turn/end` 的 `reason.kind`,不是提交时的 HTTP 200。
-4. **只支持 dsh `>=0.2.1-alpha.4 <0.3.0`**:范围外 dsh 会拒绝安装,运行期提交返回 `409`
+4. **只支持 dsh `>=0.2.1-alpha.4 <0.4.0`**:范围外 dsh 会拒绝安装,运行期提交返回 `409`
    (`health` 里的 `compatible` 可直接判断)。
 
 以下各节按「端点 → 安装 → 用法 → 配置」展开,细节都在里面。
@@ -114,13 +114,15 @@ only speaks api since 0.7.0`),同一进程只打一次。`DSH_WEB_SUBMIT_TRANSPO
 
 外部 CLI 做不到的事:用进程自己的启动令牌换取 `/api` 凭证。
 
-- **dsh >= 0.2.1-alpha.4**:`/api` 由 `Connection.admit()` 把关,必须带签名 Cookie,而启动令牌只存在于进程内、不落盘。
-  插件向 `connection` 服务索取带令牌的 URL(`HostConnectionService.authenticatedUrl`),
-  在 `GET /connect?token=...&interactions=answer` 换一次 Cookie,之后每个 `/api` 请求都带上它;
-  遇到 401 会丢弃 Cookie 并自动重换一次。
-- **旧版 0.2.x**:`/api` 在回环上开放,插件自动跳过换取,直接裸请求。
+- **dsh >= 0.3.0**:`/api` 只认 version-2 cookie(`GET /connect?interactions=answer&token=<启动令牌>`),
+  而启动令牌只在进程内。插件从 `webserver/entry-url` 事件取它(harness 打印登录 URL 的同一条路),
+  换到 cookie 后每个 `/api` 请求都带上;401 会丢弃并自动重换一次。
+- **dsh 0.2.x**:插件向 `connection` 服务索取 `authenticatedUrl` 换 cookie;更早的回环开放版直接裸请求。
 
-凭证完全来自进程内部,无需任何手工配置,也不用复制令牌。
+**换到的 cookie 会落盘给同机桥**:写进 `$DSH_HOME/storages/dsh-web-submit/cookie`(文件 0600、
+目录 0700)。`a2a-bridge` 是独立进程,拿不到进程内令牌(Windows 桌面版更没有 journalctl),只能按
+同一 `DSH_HOME` 读这个文件;写失败不影响本进程投递。进程启动先抹掉旧文件(上一进程的 cookie 对
+新进程无效),1.5 秒后预热一次凭据并落盘 —— 桌面版因此不必等「有人投递」才有凭据。
 
 `health.credential` 报的是**当前真实状态**:本进程从未成功换取过才是 `pending`;
 一旦换到签名 Cookie(含 401 后重换成功)就翻成 `session-cookie` 并保持到进程结束。
@@ -132,7 +134,7 @@ only speaks api since 0.7.0`),同一进程只打一次。`DSH_WEB_SUBMIT_TRANSPO
 
 ## 支持的 dsh 版本
 
-**支持范围:`>=0.2.1-alpha.4 <0.3.0`**(实测 `0.2.1-alpha.4`、`0.2.1-rc.2`、`0.2.2-rc.1`)。范围外两层拦截:
+**支持范围:`>=0.2.1-alpha.4 <0.4.0`**(实测 `0.2.1-alpha.4`、`0.2.2-rc.5`、`0.3.0-rc.1`)。范围外两层拦截:
 
 1. **安装/启动期,由 dsh 自己把关**:`package.json` 的 `dsh.engines.dsh` 会被 dsh 的 plugin loader
    评估,不满足时拒绝安装/启动,并提示用 `dsh plugin allow-version` 做「精确版本」豁免。
@@ -149,7 +151,7 @@ only speaks api since 0.7.0`),同一进程只打一次。`DSH_WEB_SUBMIT_TRANSPO
 | `0.2.2-rc.3` | 同上 | 同上;新发现:内核把 `session.page` 超 `throughSeq` 的错误文案改成 `session history cut N exceeds <cursor>`(旧文案 `past cursor N` 已废),v0.2.11 起双正则兼容 | 已端到端实测(2026-11-18) |
 | `0.2.2-rc.4` | 同上(`health.dshVersion=0.2.2-rc.4`) | 同上;事件流末尾新增 `session/title`,status 摘要类消费者需自处理事件顺序(本仓 status 子命令已修) | 已端到端实测(2026-11-18) |
 | `< 0.2.1-alpha.4` | `/api` 在回环上开放,插件跳过换取直接请求 | 点号端点 `session.create`、`session.prompt`;参数放 payload 顶层;历史走 `session.history` | **不在支持范围**:代码里保留探测分支,但 manifest 会让 dsh 拒绝安装 |
-| `>= 0.3.0` | 未验证 | 未验证 | **不在支持范围**:实测后再放宽 |
+| `0.3.0-rc.1` | `/api` 只认 version-2 cookie,插件从 `webserver/entry-url` 事件取启动令牌换取,并把 cookie 落盘给同机桥 | 端点与参数同 0.2.x(`session/create` + `args.request`);`/x/headless` 全组端点(health/投递/status)都要带 cookie | 已端到端实测(2026-12-13),上限放宽到 `<0.4.0` |
 
 `GET /x/headless/health` 直接回 `transport`、`dshVersion`、`supportedDsh`、`compatible`
 (`compatible: null` 表示版本未知)。
