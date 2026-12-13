@@ -1,3 +1,19 @@
+## 0.9.6
+
+**凭据文件的生命周期修两处：启动即清、桥侧先验后信。**
+
+0.9.5 把换到的 cookie 落盘给同机桥，但两个边界没堵：
+1. dsh-web 重启后，旧文件里的 cookie 已随上一进程失效，插件却只在「首次需要
+   `/api`」时才换新的 —— 桥在中间窗口读到旧 cookie，吃 401 就回落 SDK；
+2. 桥侧把文件 cookie 直接写进 10 分钟缓存，不验证。
+
+- `apply()` 启动即 `clearCredentialFile()`：新进程的凭据与旧文件无关，先抹掉。
+- 桥侧（a2a-bridge 2.25.4）读文件 cookie 后先拿它打一次 health，验过才缓存；
+  验不过就落到 journalctl 现换。
+
+验证（本机 0.3.0-rc.1）：重启 dsh-web 后文件确实不存在，桥读到新文件后
+`uiMode=bridge`，派工 `engine=bridge`、`visibleInUi=true`。
+
 ## 0.9.5
 
 **适配 dsh 0.3.x：`/api` 凭据改从启动令牌现换。**
