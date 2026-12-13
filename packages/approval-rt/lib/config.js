@@ -9,6 +9,9 @@
  * 的独立监听上，鉴权用的是那台监听本来就有的 Bearer token（需求书 R1/R2）。
  * 留一个没人读的 `listenPort` 只会让部署者以为写它能生效。
  *
+ * `notifyToken`（0.3.3 起）与上面那批不是一回事：它不是本插件监听用的凭据
+ * ——那台监听归 web-submit —— 而是**发通知给接收端时带上的** Bearer 凭据。
+ *
  * @author 小鱼2
  */
 
@@ -26,6 +29,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     retentionMs: 600000,
     notifyUrl: '',
     notifyTimeoutMs: 5000,
+    notifyToken: '',
     publicUrl: '',
 });
 
@@ -37,6 +41,8 @@ export const MAX_TIMEOUT_MS = 3600000;
 export const MIN_RETENTION_MS = 1000;
 /** 终态保留上界：记录只增不减会吃内存。 */
 export const MAX_RETENTION_MS = 86400000;
+/** 通知凭据长度上界：正常 Bearer token 远小于此值，超长多半是粘错了别的东西。 */
+export const MAX_NOTIFY_TOKEN_LENGTH = 512;
 
 /**
  * 归一化一个配置值。
@@ -52,6 +58,7 @@ export function resolveConfig(value) {
         retentionMs: normalizeRange(raw.retentionMs, DEFAULT_CONFIG.retentionMs, MIN_RETENTION_MS, MAX_RETENTION_MS),
         notifyUrl: normalizeUrl(raw.notifyUrl),
         notifyTimeoutMs: normalizeRange(raw.notifyTimeoutMs, DEFAULT_CONFIG.notifyTimeoutMs, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+        notifyToken: normalizeToken(raw.notifyToken),
         publicUrl: typeof raw.publicUrl === 'string' ? raw.publicUrl.trim().replace(/\/+$/, '') : DEFAULT_CONFIG.publicUrl,
     };
 }
@@ -97,6 +104,30 @@ export function normalizeUrl(value) {
     return trimmed;
 }
 
+/**
+ * 通知凭据：空串表示不带 `Authorization` 头（老部署行为逐字不变）。
+ *
+ * 含空白（含 CR/LF）直接抛错而不是就地剥掉：那既可能是把整行 `Bearer xxx`
+ * 粘了进来（真能用的只有 xxx），也可能是 header 注入的形状。两种都不该被
+ * 「猜着修好」，配错就让校验期看得见。
+ *
+ * **错误消息里只描述问题，不回显 token** —— 这些 issue 会进 profile 加载日志。
+ *
+ * @param value - 原始值。
+ * @returns 归一化后的 token；未配置为空串。
+ */
+export function normalizeToken(value) {
+    if (value === undefined || value === null) return DEFAULT_CONFIG.notifyToken;
+    if (typeof value !== 'string') throw new Error('notifyToken 必须是字符串');
+    const trimmed = value.trim();
+    if (trimmed === '') return '';
+    if (/\s/.test(trimmed)) throw new Error('notifyToken 不能包含空白字符或换行');
+    if (trimmed.length > MAX_NOTIFY_TOKEN_LENGTH) {
+        throw new Error(`notifyToken 长度不能超过 ${MAX_NOTIFY_TOKEN_LENGTH} 个字符`);
+    }
+    return trimmed;
+}
+
 /** Standard Schema（v1）契约，供 cordis 的 resolveConfig 同步校验。 */
 export const Config = {
     '~standard': {
@@ -126,6 +157,13 @@ export const Config = {
             if (raw.notifyUrl !== undefined) {
                 try {
                     normalizeUrl(raw.notifyUrl);
+                } catch (error) {
+                    issues.push({ message: String(error.message ?? error) });
+                }
+            }
+            if (raw.notifyToken !== undefined) {
+                try {
+                    normalizeToken(raw.notifyToken);
                 } catch (error) {
                     issues.push({ message: String(error.message ?? error) });
                 }

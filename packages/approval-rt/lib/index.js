@@ -92,6 +92,7 @@ export function apply(ctx, config) {
     const notify = createNotifier({
         url: options.notifyUrl,
         timeoutMs: options.notifyTimeoutMs,
+        token: options.notifyToken,
         logger: console,
     });
 

@@ -1,5 +1,35 @@
 # CHANGELOG — dsh-approval-rt
 
+## 0.3.3 (2026-12-13)
+
+**主动通知可带凭据**：按 `docs/dsh-plugins-dsh-notify-token-requirement.md` 实现。
+接收端（`a2a.py notify-sink`，Bearer 鉴权）已就绪，而 `createNotifier()` 此前
+只发 `content-type`，于是「插件 → 接收端」这一跳必然 401 —— 通知一直送不到。
+
+### 新增
+
+- 配置项 `notifyToken`（默认 `''`）。非空时 `notify` 请求带
+  `Authorization: Bearer <token>`；**空或未配时不加这个头**，请求与 0.3.2
+  逐字一致，未配接收端凭据的部署零影响。
+- 接线上由 `lib/index.js` 把 `options.notifyToken` 传给 `createNotifier()`。
+
+### 校验（B4：选「抛清晰错误」，不静默回落）
+
+| 输入 | 结果 |
+|---|---|
+| 未配 / `null` / 空白串 | `''`（不带头） |
+| 非字符串 | 抛 `notifyToken 必须是字符串` |
+| 含空白或换行（如整行 `Bearer xxx` 粘进来、header 注入形状） | 抛 `notifyToken 不能包含空白字符或换行` |
+| 超 `MAX_NOTIFY_TOKEN_LENGTH`（**512** 字符） | 抛 `notifyToken 长度不能超过 512 个字符` |
+
+选抛错而非回落默认，与 `notifyUrl` 同一口径：静默回落等于「配了但没生效」。
+**错误消息只描述问题、不回显 token 值** —— 这些 issue 会进 profile 加载日志。
+
+### 脱敏
+
+`notifyToken` 只进请求头，不进日志：非 2xx 与超时两条失败分支的 `warn`
+文本经断言核对不含 token 明文（`test/bridge.test.js`）。
+
 ## 0.3.2 (2026-12-13)
 
 **兼容声明对齐 0.3.x：`engines.dsh` / peer 上界由 `<0.3.0` 放宽到 `<0.4.0`。**
