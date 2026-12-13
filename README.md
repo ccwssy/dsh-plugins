@@ -10,9 +10,9 @@ DeepSeek Harness（dsh）**自研插件**的 monorepo。所有包都是 dsh 生�
 
 | 包 | 插件名 | 版本 | 定位 | 安装到 |
 |---|---|---|---|---|
-| `packages/agent-preset` | `dsh-agent-preset-qingyu`（青羽模式） | 1.0.3 | Agent 预设：极简 persona + 会话级工具呈现（`ptc` 单工具面）+ `mcp__*` 分页，为长任务与派工压静态上下文 | 任意 profile；`headless` 需额外两步（见包内 README） |
+| `packages/agent-preset` | `dsh-agent-preset-qingyu`（青羽模式） | 1.0.5 | Agent 预设：极简 persona + 会话级工具呈现（`ptc` 单工具面）+ `mcp__*` 分页，为长任务与派工压静态上下文 | 任意 profile；`headless` 需额外两步（见包内 README） |
 | `packages/plugin-turn-guard` | `dsh-guard-turn-complete`（完工守卫） | 0.2.1 | 堵假完成：turn 即将判 completed 但最后一步无 `tool call` 时注入续跑消息 | `~/.dsh/profiles/{headless,web}` |
-| `packages/web-submit` | `dsh-web-submit`（headless 派工通道） | 0.8.1 | 把 CLI 提交的任务跑进**正在运行的** dsh web 进程（`/x/headless` 九个端点 + SSE），UI 实时可见；另开一台独立 A2A 监听（默认 19912）跑 `/a2a` | `~/.dsh/profiles/web` |
+| `packages/web-submit` | `dsh-web-submit`（headless 派工通道） | 0.9.7 | 把 CLI 提交的任务跑进**正在运行的** dsh web 进程（`/x/headless` 九个端点 + SSE），UI 实时可见；另开一台独立 A2A 监听（默认 19912）跑 `/a2a` | `~/.dsh/profiles/web` |
 | `packages/approval-rt` | `dsh-approval-rt`（审批回传） | 0.3.1 | 无人值守会话的越界提权请求转给远程操作者回填 `allowed-once` / `rejected`，超时兜底判拒绝；收尾后的记录保留 `sessionId` / `callId`，可反查归属 | `~/.dsh/profiles/web`；**依赖 web-submit** |
 
 `approval-rt` 的审批面没有自己的端口，它挂在 `web-submit` 那台独立监听的
@@ -29,14 +29,34 @@ DeepSeek Harness（dsh）**自研插件**的 monorepo。所有包都是 dsh 生�
 
 ## 兼容性
 
-各包在 `package.json` 里钉了宿主版本范围，范围外 `dsh` 会拒绝安装：
+各包在 `package.json` 的**顶层 `engines.dsh`** 钉宿主范围（`dsh-app-boot` 的
+`evaluatePluginCompatibility` 只读这一处，没有该字段才回落到 `peerDependencies`）；
+范围外 dsh 拒绝安装与激活。**写在 `dsh.engines.dsh` 里不会被读取**。
 
 | 包 | dsh | Node |
 |---|---|---|
-| `agent-preset` | `>=0.2.2-rc.1` | — |
+| `agent-preset` | `>=0.3.0-rc.1 <0.4.0` | — |
 | `plugin-turn-guard` | `>=0.2.2-rc.5 <0.3.0` | `>=22.19` |
 | `approval-rt` | `>=0.2.2-rc.5 <0.3.0` | `>=22.19` |
-| `web-submit` | `>=0.2.1-alpha.4 <0.3.0` | `>=20` |
+| `web-submit` | `>=0.2.1-alpha.4 <0.4.0` | `>=20` |
+
+### 旧 dsh 用旧插件，不为旧运行时做兼容分支
+
+新插件不改实现去迁就旧 dsh：版本对应关系由 `engines.dsh` 与 tag 共同表达，
+旧 dsh 钉旧插件版本，升 dsh 后按表升插件。跨代回退要**同时**回 dsh 与插件。
+
+| dsh 运行时 | 各包可用版本 |
+|---|---|
+| `0.2.2-rc.5` ~ `0.2.x` | `agent-preset` **≤ 1.0.3**（1.0.4 起 preset 行换成 `tool-registry-*`，该包 0.2.2 及更早不存在）；其余包同下行 |
+| `0.3.0-rc.1` ~ `0.3.x` | `agent-preset` ≥ 1.0.4；`web-submit` ≥ 0.9.5（凭据改走 `webserver/entry-url` 启动令牌，0.2.x 路径仍保留）；`turn-guard` / `approval-rt` 声明上限 `<0.3.0`，正式版 0.3.0 发布前需同步放宽 |
+
+按版本回退（钉 tag，实测 pnpm 12.21 解析到对应 commit；别写 `#refs/tags/…`，那样拿到的是
+annotated tag 对象而不是 commit）：
+
+```bash
+dsh plugin --profile headless add \
+  'github:ccwssy/dsh-plugins#dsh-agent-preset-qingyu@1.0.3&path:/packages/agent-preset'
+```
 
 ## 安装
 
@@ -106,7 +126,15 @@ cd packages/web-submit && make test           # 该包没配 scripts.test，用 
 `dsh-agent-preset-qingyu` 的版本号）。按其升级会把包跳级装成错的东西，且三份包撞成同一个
 版本号，事后无法从版本号判断装的是哪一版。
 
-发版：
+发版：push 到 `main` 后由 `.github/workflows/auto-tag.yml` 自动补 tag——它读每个包的
+`package.json` 版本，只打**远端还没有**的 tag，**绝不移动已发布的 tag**。本地可先预览：
+
+```bash
+node scripts/auto-tag.mjs            # dry-run
+node scripts/auto-tag.mjs --apply    # 手动补（CI 之外）
+```
+
+它只覆盖当前 `HEAD` 的版本；发版跳过的中间版本（如 1.0.3 直接到 1.0.5，1.0.4 无 tag）人工补：
 
 ```bash
 PKG=dsh-web-submit                       # 包名，非目录名
