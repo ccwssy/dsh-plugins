@@ -71,7 +71,7 @@ export const DEFAULT_PRESENTATION = 'native'
  * host layer carries no executor would have shipped a session with no transport
  * at all. A presentation therefore owns a pair, not a row.
  */
-const PRESENTATION_ROWS = { native: 'tool-executor-native', ptc: 'tool-executor-ptc' }
+const PRESENTATION_ROWS = { native: 'tool-registry-native', ptc: 'tool-registry-ptc' }
 
 /** Rows the `pagedToolPatterns` / `maxActiveNamespaces` settings control. */
 const PAGING_ROW_ID = 'paging'
