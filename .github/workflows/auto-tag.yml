@@ -1,0 +1,39 @@
+name: auto-tag
+
+# push 到 main 后，按各包 package.json 的 name@version 自动补 tag 并推送。
+# tag 是部署面的事实源：github: 依赖装的是 commit，没有 tag 就分不清装的是哪一版，
+# 也无法按版本回退（回退靠 `#<tag>&path:…` 钉 ref）。
+#
+# 边界：只给「当前 HEAD 的版本」打 tag，且绝不移动已发布的 tag；
+# 跳过的中间版本（发了 1.0.3 直接到 1.0.5）由人工补，命令见 README「版本与发布」。
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 配置 git 身份（annotated tag 需要）
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: 按包版本创建并推送 tag
+        run: node scripts/auto-tag.mjs --apply
