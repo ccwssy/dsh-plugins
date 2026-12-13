@@ -14,6 +14,10 @@ BrowserAuth 实例，插件拿不到 `connection.authenticatedUrl`，于是 0.9.
   cookie，0.2.x 由 `connection.authenticatedUrl` 拼 URL，两条路并存。
 - `peerDependencies.@deepseek-ai/dsh` 上限放到 `<0.4.0`：已在 0.3.0-rc.1 实测
   派工链路（投递→会话→turn/end）通过。
+- 换到的 cookie 落盘到 `$DSH_HOME/storages/dsh-web-submit/cookie`（0600）：同机桥
+  `a2a-bridge` 是独立进程、拿不到进程内令牌，0.3.0 起 `/x/headless` 全组端点又都要
+  凭据；桥按同一 `DSH_HOME` 读这个文件即可探活与投递。桌面版没有 journalctl，
+  这是 Windows 上唯一成立的凭据来源。落盘失败不影响本进程投递。
 
 验证（本机 0.3.0-rc.1）：`POST /x/headless` 200 且返回 sessionId；桥派工
 `engine=bridge`、`visibleInUi=true`。
