@@ -46,7 +46,7 @@ import {
   satisfiesDsh,
 } from "./lib/compare.js";
 import { DSH_ALIAS_PACKAGES, detectDshVersion, isDshManifest } from "./lib/status.js";
-import { CODE_ENDPOINT_UNAVAILABLE, createRpcClient } from "./lib/rpc.js";
+import { CODE_ENDPOINT_UNAVAILABLE, clearCredentialFile, createRpcClient } from "./lib/rpc.js";
 import { resolveAllowUnsupported, resolveRoutes } from "./lib/apply-config.js";
 import { createSessionOps } from "./lib/session-ops.js";
 import { createA2ADeps, mountA2ASurfaces } from "./lib/a2a-mount.js";
@@ -496,6 +496,11 @@ export async function apply(ctx, config) {
    * createCredentialState for why the latching matters.
    */
   const credential = createCredentialState();
+
+  // 上一进程留下的凭据文件对新进程无效（cookie 与进程启动令牌绑定）：
+  // 启动即抹掉，避免同机桥先读到旧 cookie 再吃一轮 401。
+  clearCredentialFile();
+
 
   // /api 通道（换 cookie、401 重换一次、endpoint 拼写与参数名协商）搬到了
   // ./lib/rpc.js：它只需要凭据状态、本进程的 base URL 与 connection 服务，
