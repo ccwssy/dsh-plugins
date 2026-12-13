@@ -14,6 +14,9 @@
  * @author 小鱼2
  */
 import { randomUUID } from "node:crypto";
+import { writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
 /**
  * 本 harness 根本没这个端点（或拒绝所有已知 payload 形态）。
@@ -27,6 +30,32 @@ function readSetCookies(headers) {
   if (typeof headers.getSetCookie === "function") return headers.getSetCookie();
   const single = headers.get("set-cookie");
   return single === null ? [] : [single];
+}
+
+/** 桥读取用的凭据文件：$DSH_HOME/storages/dsh-web-submit/cookie（0600）。 */
+function credentialFile() {
+  const home = process.env.DSH_HOME || join(homedir(), ".dsh");
+  return join(home, "storages", "dsh-web-submit", "cookie");
+}
+
+/** 把换到的 cookie 写给同机桥；写失败只影响桥探活，不影响本进程投递。 */
+function persistCredential(cookie) {
+  const file = credentialFile();
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, cookie + "\n", { mode: 0o600 });
+  } catch {
+    // 落盘失败不抛：本进程凭据已 adopt，/api 通道照常可用。
+  }
+}
+
+/** 进程退出/凭据作废时抹掉文件，避免桥拿旧 cookie 反复 401。 */
+export function clearCredentialFile() {
+  try {
+    rmSync(credentialFile(), { force: true });
+  } catch {
+    // 文件不存在或不可写都不影响调用方。
+  }
 }
 
 /**
@@ -78,6 +107,10 @@ export function createRpcClient(options) {
       .filter(Boolean);
     if (cookies.length === 0) throw new Error("credential exchange returned no session cookie");
     credential.adopt(cookies.join("; "));
+    // 同机桥（a2a-bridge）跑在另一个进程里，拿不到进程内令牌；把换到的 cookie
+    // 落到 0600 文件，桥按同一 DSH_HOME 读取即可探活/投递。0.3.0 起回环面
+    // /x/headless 全组端点都要凭据，这是唯一不预共享密钥的通道。
+    persistCredential(cookies.join("; "));
     return true;
   }
 
