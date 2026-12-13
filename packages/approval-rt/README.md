@@ -131,6 +131,7 @@ curl -s http://127.0.0.1:19912/approvals/health
     timeoutMs: 120000                  # 操作者不回应时的兜底时长
     retentionMs: 600000                # 终态记录保留时长
     notifyUrl: ''                      # 可选：新待决时 POST 到这个地址
+    notifyToken: ''                    # 可选：配了就带 Authorization: Bearer <token>
 ```
 
 | 字段 | 默认值 | 单位 | 含义 |
@@ -141,6 +142,7 @@ curl -s http://127.0.0.1:19912/approvals/health
 | `retentionMs` | `600000` | **毫秒** | 终态保留时长，用于区分「过期回填」与「未知请求」 |
 | `notifyUrl` | `''` | — | 可选：新待决时 POST 的地址（只是通知） |
 | `notifyTimeoutMs` | `5000` | 毫秒 | 通知单次超时 |
+| `notifyToken` | `''` | — | 可选：通知请求的 Bearer 凭据。**空 = 不带 `Authorization` 头**（与 0.3.2 逐字一致）。非空时带 `Authorization: Bearer <token>`；含空白或超 512 字符直接报错，不回退 |
 | `publicUrl` | `''` | — | 对外展示用的地址（可选） |
 
 **宿主监听没起来时本插件不接管**（fail closed，见下节）。

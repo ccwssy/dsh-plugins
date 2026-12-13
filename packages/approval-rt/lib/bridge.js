@@ -126,19 +126,25 @@ export function mountApprovalRelay(options = {}) {
  *
  * @param options.url - 目标地址；空串表示不推送。
  * @param options.timeoutMs - 单次超时。
+ * @param options.token - 可选 Bearer 凭据；空串表示**不带** `Authorization` 头。
  * @param options.logger - 日志接收者。
  * @returns `async (snapshot) => boolean`，是否送达。
  */
 export function createNotifier(options = {}) {
     const url = typeof options.url === 'string' ? options.url.trim() : '';
     const timeoutMs = Number.isInteger(options.timeoutMs) ? options.timeoutMs : 5000;
+    const token = typeof options.token === 'string' ? options.token.trim() : '';
     const logger = options.logger ?? console;
     if (url === '') return async () => false;
     return async function notify(snapshot) {
+        // 空 token 时整条 headers 与 0.3.2 逐字一致：不带 Authorization 头，
+        // 未配置接收端凭据的老部署行为零变化。
+        const headers = { 'content-type': 'application/json' };
+        if (token !== '') headers.authorization = 'Bearer ' + token;
         try {
             const response = await fetch(url, {
                 method: 'POST',
-                headers: { 'content-type': 'application/json' },
+                headers,
                 body: JSON.stringify({ event: 'approval/request', approval: snapshot }),
                 signal: AbortSignal.timeout(timeoutMs),
             });

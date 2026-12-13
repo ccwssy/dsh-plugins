@@ -6,10 +6,14 @@
  * 不调 next() 就截断，最后一环是兜底。这样能在没有宿主的条件下，
  * 把「谁赢」这件事断得死死的。
  *
+ * 通知通路（`createNotifier`）另有一组用例：本机回环起桩接收端，验
+ * `Authorization` 头带与不带、以及失败分支的日志脱敏（0.3.3）。
+ *
  * @author 小鱼2
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { createApprovalRelay, createNotifier, mountApprovalRelay } from '../lib/bridge.js';
 import { PendingApprovals } from '../lib/pending.js';
 
@@ -48,6 +52,37 @@ function waterfall(callbacks, fallback, ...args) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const quiet = { warn() {} };
+
+/**
+ * 起一个本机桩接收端（只 bind 回环，测试绝不连外网）。
+ *
+ * @param handler - `(req, res) => void`。
+ * @returns `{ url, requests, close }`；`requests[i].headers` 即桩收到的请求头。
+ */
+async function startStub(handler) {
+    const requests = [];
+    const server = http.createServer((req, res) => {
+        req.resume();
+        requests.push({ method: req.method, headers: req.headers });
+        handler(req, res);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    return {
+        url: `http://127.0.0.1:${port}/notify`,
+        requests,
+        async close() {
+            server.closeAllConnections();
+            await new Promise((resolve) => server.close(resolve));
+        },
+    };
+}
+
+/** 桩的「收下并回 ok」应答。 */
+function acceptOk(_req, res) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+}
 
 test('主控回填 allowed-once 后，waterfall 返回 allowed-once（不是 unavailable）', async () => {
     const pending = new PendingApprovals({ timeoutMs: 5000, retentionMs: 60000, logger: quiet });
@@ -206,6 +241,81 @@ test('createNotifier 不抛：目标不可达时只返回 false', async () => {
     });
     assert.equal(await notify({ id: 'x' }), false);
     assert.ok(warnings.length >= 1);
+});
+
+test('带 token：桩收到的 Authorization 恰好是 Bearer <token>', async () => {
+    const stub = await startStub(acceptOk);
+    try {
+        const token = 'n0tify-T0KEN-9f2c';
+        const notify = createNotifier({ url: stub.url, timeoutMs: 2000, token, logger: quiet });
+        assert.equal(await notify({ id: 'a-1' }), true);
+        assert.equal(stub.requests.length, 1);
+        assert.equal(stub.requests[0].headers.authorization, `Bearer ${token}`);
+        // 其余请求形状不变：仍是 POST JSON。
+        assert.equal(stub.requests[0].method, 'POST');
+        assert.equal(stub.requests[0].headers['content-type'], 'application/json');
+    } finally {
+        await stub.close();
+    }
+});
+
+test('空 token：桩收不到 Authorization 头（与 0.3.2 逐字一致）', async () => {
+    const stub = await startStub(acceptOk);
+    try {
+        for (const token of ['', undefined, null]) {
+            const notify = createNotifier({ url: stub.url, timeoutMs: 2000, token, logger: quiet });
+            assert.equal(await notify({ id: 'a-2' }), true);
+        }
+        assert.equal(stub.requests.length, 3);
+        for (const request of stub.requests) {
+            assert.equal('authorization' in request.headers, false, '空 token 不许加头');
+            assert.equal(request.headers['content-type'], 'application/json');
+        }
+    } finally {
+        await stub.close();
+    }
+});
+
+test('非 2xx：走 warn，且 warn 文本不含 token', async () => {
+    const stub = await startStub((_req, res) => {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end('{"ok":false,"error":"unauthorized"}');
+    });
+    const warnings = [];
+    try {
+        const token = 'n0tify-T0KEN-9f2c';
+        const notify = createNotifier({
+            url: stub.url,
+            timeoutMs: 2000,
+            token,
+            logger: { warn: (line) => warnings.push(String(line)) },
+        });
+        assert.equal(await notify({ id: 'a-3' }), false);
+        assert.ok(warnings.some((line) => line.includes('HTTP 401')), '失败必须留痕');
+        assert.ok(warnings.every((line) => !line.includes(token)), 'warn 里不许出现 token 明文');
+    } finally {
+        await stub.close();
+    }
+});
+
+test('超时：走 warn，且 warn 文本不含 token', async () => {
+    // 桩收到请求但不回应 —— 触发 AbortSignal.timeout。
+    const stub = await startStub(() => {});
+    const warnings = [];
+    try {
+        const token = 'n0tify-T0KEN-9f2c';
+        const notify = createNotifier({
+            url: stub.url,
+            timeoutMs: 50,
+            token,
+            logger: { warn: (line) => warnings.push(String(line)) },
+        });
+        assert.equal(await notify({ id: 'a-4' }), false);
+        assert.ok(warnings.some((line) => line.includes('notify failed')), '失败必须留痕');
+        assert.ok(warnings.every((line) => !line.includes(token)), 'warn 里不许出现 token 明文');
+    } finally {
+        await stub.close();
+    }
 });
 
 test('createApprovalRelay 拒绝没有登记表', () => {
