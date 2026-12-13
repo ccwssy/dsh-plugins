@@ -69,7 +69,9 @@ if (turnEnds && this.inbox.nextStep.length === 0) break;
 | 不动别的 step | 只在 `agent/turn-stopping` 判定，不干扰中间步骤 |
 | 可完全关闭 | `enabled: false` = 零行为，等价于未安装 |
 | 只碰 inbox | 不写文件、不改仓库、不动 dsh 源码 |
-| dry-run | `dryRun: true` 只打日志不注入（默认 true），便于先观察命中率 |
+| dry-run | `dryRun: true` 只打日志不注入（v0.2.1 起默认 false），便于先观察命中率 |
+| 耗尽可观测 | 达到 `maxResume` 后仍命中空 tool call 时打一条告警，含 `maxResume` 上限、已续跑次数、`turn`、`step`（v0.3.0） |
+| 不续跑原因可区分 | `no-promise` / `aborted` / `disabled` 各留一行 `why=…`，与「耗尽」分开（v0.3.0） |
 
 ## 5. 安装
 
@@ -135,7 +137,7 @@ cd ~/.dsh/profiles/<profile> && rm -rf node_modules/dsh-guard-turn-complete && p
 ## 6. 验证
 
 ```bash
-# 单测（14 项，含 V2/V3/V4/V5 场景）
+# 单测（34 项，含 V2/V3/V4/V5 场景与 v0.3.0 的耗尽告警）
 npm test
 
 # V1 能加载
@@ -154,6 +156,20 @@ dsh --profile headless "列出当前目录里有哪些文件，把结果告诉�
 dsh: turn-guard: 第 1 次续跑（turn=1, step=1, reason=最后一步有承诺无 tool call）
 dsh: turn-guard: [dry-run] 本应第 1 次续跑（turn=1, step=1, reason=最后一步有承诺无 tool call）
 ```
+
+v0.3.0 追加的不续跑痕迹（**只增不改**，上面两行保持原样）：
+
+```
+dsh: turn-guard: 续跑额度已耗尽（why=max-resume-reached, maxResume=1, resumeCount=1, turn=1, step=25）
+dsh: turn-guard: 未续跑（why=no-promise, turn=1, step=25）
+dsh: turn-guard: 未续跑（why=aborted, turn=1, step=25）
+dsh: turn-guard: 未续跑（why=disabled, turn=1, step=25）
+dsh: turn-guard: [dry-run] 本应已耗尽续跑额度（why=max-resume-reached, maxResume=1, resumeCount=1, turn=1, step=5）
+```
+
+看到 `续跑额度已耗尽` 就是**模型真的在空转**（续跑到上限仍无 tool call）；
+看到 `未续跑（why=no-promise）` 则相反 —— 护栏本不该拦，属正常收尾。
+其余原因（`has-tool-call` / `done-claimed` 等）是多数 turn 的正常结局，保持静默。
 
 ### 用哪个命令验证
 

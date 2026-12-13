@@ -3,6 +3,31 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)，版本号形如 `x.y.z`（不带 `v` 前缀）。
 「升级后维护」见 `README.md`。
 
+## [0.3.0] - 2026-12-13
+
+**续跑耗尽不再静默：四种「不续跑」原因在日志层可区分。**
+
+现场断点：护栏已装、日志看着正常、turn 照样 `completed`，而运维无法判断是
+「护栏本不该拦」还是「续跑到上限、模型确实在空转」。旧实现里
+`if (!decision.resume) return;` 一句话把四种原因一起吞掉。
+
+| 原因 | 新增日志（前缀不变，仍可 grep `dsh: turn-guard:`） |
+|---|---|
+| `max-resume-reached` | `续跑额度已耗尽（why=max-resume-reached, maxResume=1, resumeCount=1, turn=1, step=25）` |
+| `no-promise` | `未续跑（why=no-promise, turn=1, step=25）` |
+| `aborted` | `未续跑（why=aborted, turn=1, step=25）` |
+| `disabled` | `未续跑（why=disabled, turn=1, step=25）` |
+
+- 既有两行（`第 N 次续跑（…）` / `[dry-run] 本应第 N 次续跑（…）`）**逐字不变**，只做追加。
+- 其余不续跑原因（`has-tool-call` / `done-claimed` / `finish=…` / `stale-turn` …）保持静默：
+  它们是多数 turn 的正常结局，逐条打日志只会把真正的信号淹没。
+- `dryRun: true` 下不消耗额度，新增独立 dry 计数：超过上限那一次打
+  `[dry-run] 本应已耗尽续跑额度（…）`，让「本应耗尽」在观测模式下也能看见。
+- `enabled: false` 不再在钩子开头提前 return，改为交给 `decideResume()` 的 `disabled` 分支，
+  判定结果不变（仍零注入），只为让该原因有日志可循。
+- 判定逻辑（`decideResume()`）、`maxResume` 默认值 1 与合法区间 0..10 未动；无新增运行时依赖。
+- 单测 30 → 34 项，全绿。
+
 ## [0.2.2] - 2026-12-13
 
 **兼容声明对齐 0.3.x：`engines.dsh` / peer 上界由 `<0.3.0` 放宽到 `<0.4.0`。**

@@ -197,7 +197,9 @@ test('V3c 场景：无承诺词的纯陈述收尾不注入', async (t) => {
     await host.stopTurn(1);
 
     assert.equal(host.injected.length, 0);
-    assert.equal(host.logs.length, 0);
+    // v0.3.0：不续跑原因要在日志层可区分 —— 这里只允许一行 why=no-promise，
+    // 不许出现耗尽告警（那是「模型真在空转」，与「护栏本不该拦」完全不同）。
+    assert.deepEqual(host.logs, ['dsh: turn-guard: 未续跑（why=no-promise, turn=1, step=2）\n']);
 });
 
 test('dryRun:true 时只打 [dry-run] 日志、不注入、不消耗续跑次数', async (t) => {
@@ -237,7 +239,12 @@ test('V4 场景：只说计划也不会超过 maxResume', async (t) => {
     await host.stopTurn(1);
 
     assert.equal(host.injected.length, 2);
-    assert.equal(host.logs.length, 2);
+    // 前两行是既有格式，逐字不变；第 3 次命中已达上限，另有一行耗尽告警。
+    assert.deepEqual(host.logs, [
+        'dsh: turn-guard: 第 1 次续跑（turn=1, step=1, reason=最后一步无 tool call）\n',
+        'dsh: turn-guard: 第 2 次续跑（turn=1, step=1, reason=最后一步无 tool call）\n',
+        'dsh: turn-guard: 续跑额度已耗尽（why=max-resume-reached, maxResume=2, resumeCount=2, turn=1, step=1）\n',
+    ]);
 
     // 换一轮重新计数，护栏是按轮生效的。
     host.appendEvent({ type: 'turn/start', data: { turn: 2 } });
@@ -254,7 +261,8 @@ test('V5 场景：enabled=false 时零行为', async (t) => {
     await host.stopTurn(1);
 
     assert.equal(host.injected.length, 0);
-    assert.equal(host.logs.length, 0);
+    // v0.3.0：禁用也留一行可辨认的痕迹，与 no-promise / aborted / 耗尽互不混淆。
+    assert.deepEqual(host.logs, ['dsh: turn-guard: 未续跑（why=disabled, turn=1, step=1）\n']);
 });
 
 test('C1 护栏：max-tokens / 中断 / 空文本都不干预', async (t) => {
@@ -335,4 +343,84 @@ test('判定质量：只看末段，远处噪声不影响结论', async (t) => {
     const noise = '接下来我将列出文件。'.repeat(200);
     const host = await runOneTurn(t, {}, `${noise}\n\n全部完成，共 3 项，详见报告。`);
     assert.equal(host.injected.length, 0);
+});
+
+// ── v0.3.0：续跑耗尽不再静默，四种「不续跑」原因在日志层可区分 ─────────────
+// 现场断点：装了护栏、日志「正常」、turn 照样 completed，而运维无法判断是
+// 「护栏本不该拦」还是「续跑到上限模型仍在空转」。这组测试锁死两者的区分。
+
+test('耗尽告警：续跑达到 maxResume 后，下一次空 tool call 必须留可 grep 的告警', async (t) => {
+    const host = mountHost(t, { enabled: true, maxResume: 1, dryRun: false });
+    host.appendEvent({ type: 'turn/start', data: { turn: 1 } });
+    host.appendEvent(assistantEvent({ turn: 1, step: 25, blocks: [{ type: 'text', text: '我接下来继续读改动后的文件。' }] }));
+    await host.stopTurn(1);
+    await host.stopTurn(1);
+
+    assert.equal(host.injected.length, 1, '耗尽后不得再注入');
+    const exhausted = host.logs.filter((line) => line.includes('续跑额度已耗尽'));
+    assert.equal(exhausted.length, 1, `耗尽告警应恰好一条，实际日志：${JSON.stringify(host.logs)}`);
+    // 文案必须同时含：上限值、已续跑次数、turn、最后一步的 step。
+    assert.match(exhausted[0], /^dsh: turn-guard: 续跑额度已耗尽（why=max-resume-reached, maxResume=1\b/);
+    assert.match(exhausted[0], /resumeCount=1\b/);
+    assert.match(exhausted[0], /turn=1\b/);
+    assert.match(exhausted[0], /step=25\b/);
+    // 既有那行续跑日志一秒都没变。
+    assert.match(host.logs[0], /^dsh: turn-guard: 第 1 次续跑（turn=1, step=25, reason=最后一步无 tool call）\n$/);
+});
+
+test('耗尽告警：maxResume 换值后文案跟着变（不是写死常量）', async (t) => {
+    const host = mountHost(t, { enabled: true, maxResume: 3, dryRun: false });
+    host.appendEvent({ type: 'turn/start', data: { turn: 2 } });
+    for (let i = 0; i < 4; i += 1) {
+        host.appendEvent(assistantEvent({ turn: 2, step: 10 + i, blocks: [{ type: 'text', text: '我接下来继续处理。' }] }));
+        await host.stopTurn(2);
+    }
+
+    assert.equal(host.injected.length, 3, '上限 3 只允许注入 3 次');
+    const exhausted = host.logs.filter((line) => line.includes('续跑额度已耗尽'));
+    assert.equal(exhausted.length, 1, `耗尽告警应恰好一条，实际日志：${JSON.stringify(host.logs)}`);
+    assert.match(exhausted[0], /maxResume=3\b/);
+    assert.match(exhausted[0], /resumeCount=3\b/);
+    assert.match(exhausted[0], /step=13\b/);
+});
+
+test('区分性：no-promise / aborted / disabled / 耗尽 各自可辨认，不许共用一句', async (t) => {
+    // ① no-promise：没命中特征词 —— 护栏本不该拦，绝不能出现耗尽告警。
+    const noPromise = await runOneTurn(t, {}, '当前目录是空目录，只有 . 和 .. 两个条目。');
+    assert.deepEqual(noPromise.logs, ['dsh: turn-guard: 未续跑（why=no-promise, turn=1, step=1）\n']);
+
+    // ② aborted：被中断。
+    const abortedHost = mountHost(t, { enabled: true, maxResume: 1, dryRun: false });
+    abortedHost.appendEvent({ type: 'turn/start', data: { turn: 1 } });
+    abortedHost.appendEvent(assistantEvent({ blocks: [{ type: 'text', text: '我接下来继续处理。' }] }));
+    await abortedHost.stopTurn(1, { aborted: true });
+    assert.equal(abortedHost.injected.length, 0);
+    assert.deepEqual(abortedHost.logs, ['dsh: turn-guard: 未续跑（why=aborted, turn=1, step=1）\n']);
+
+    // ③ disabled：插件被关闭。
+    const disabled = await runOneTurn(t, { enabled: false }, '我接下来继续处理。');
+    assert.equal(disabled.injected.length, 0);
+    assert.deepEqual(disabled.logs, ['dsh: turn-guard: 未续跑（why=disabled, turn=1, step=1）\n']);
+
+    // ④ max-resume-reached：真的空转，措辞与前三种完全不同。
+    const exhaustedHost = mountHost(t, { enabled: true, maxResume: 1, dryRun: false });
+    exhaustedHost.appendEvent({ type: 'turn/start', data: { turn: 1 } });
+    exhaustedHost.appendEvent(assistantEvent({ blocks: [{ type: 'text', text: '我接下来继续处理。' }] }));
+    await exhaustedHost.stopTurn(1);
+    await exhaustedHost.stopTurn(1);
+    assert.equal(exhaustedHost.logs.filter((line) => line.includes('未续跑（')).length, 0,
+        `耗尽不许与其余三种共用措辞，实际日志：${JSON.stringify(exhaustedHost.logs)}`);
+    assert.equal(exhaustedHost.logs.filter((line) => line.includes('续跑额度已耗尽')).length, 1);
+});
+
+test('dryRun:true 时「本应耗尽」也要有痕迹，且绝不注入', async (t) => {
+    const host = mountHost(t, { dryRun: true, maxResume: 1 });
+    host.appendEvent({ type: 'turn/start', data: { turn: 1 } });
+    host.appendEvent(assistantEvent({ turn: 1, step: 5, blocks: [{ type: 'text', text: '我先读一下配置。' }] }));
+    await host.stopTurn(1);
+    await host.stopTurn(1);
+
+    assert.equal(host.injected.length, 0, 'dryRun 下永不注入');
+    assert.match(host.logs[0], /^dsh: turn-guard: \[dry-run\] 本应第 1 次续跑（turn=1, step=5, reason=最后一步无 tool call）\n$/);
+    assert.match(host.logs[1], /^dsh: turn-guard: \[dry-run\] 本应已耗尽续跑额度（why=max-resume-reached, maxResume=1, resumeCount=1, turn=1, step=5）\n$/);
 });
