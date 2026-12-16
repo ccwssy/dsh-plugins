@@ -1,5 +1,11 @@
 ## Unreleased
 
+### 测试 · registry 断言平台无关（Windows 端 `node --test` 全绿，无实现/行为变化）
+
+- `test/registry.test.mjs`：`registryDir` 期望值改由 `join(...)` 构造；假 fs 的文件键、目录前缀改用
+  `join(...)` / `sep` 拼接（原写死 POSIX `/`，Windows 上 `path.join` 产出反斜杠 → 15 条断言红、
+  `node --test packages/dispatch-hub/test/` 报 fail 1）。240（Windows）与 linux 两端同命令均为 122 pass / 0 fail。
+
 ### 新增 · profile 迁移脚本（`dsh-web-submit` + `dsh-approval-rt` → `dsh-dispatch-hub`）
 
 - `scripts/migrate-profile.mjs`：幂等的 profile 迁移工具。文本级改 `cordis.patch.yml`（保留注释与结构）并改 `package.json`：
