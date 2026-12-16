@@ -83,6 +83,22 @@ export const PTC_SECTION_NAMES = ['tools:ptc-only', 'tools:sdk']
 export const LSP_SECTION_NAME = 'tool:lsp'
 
 /**
+ * Section owned by `@deepseek-ai/dsh-timeline` (host scope): the planning
+ * guidance that tells the model when to update the task tree (meaningful
+ * checkpoints, save progress before delegating, `timeline_pull` before a final
+ * answer).
+ *
+ * It MUST be on this allowlist for the same reason `tool:lsp` is: the filter is
+ * a whitelist, so a web session carrying the timeline tools never saw the
+ * paragraph that says when to use them — the tool descriptions alone leave
+ * "meaningful checkpoints" open, and the progress bar stalls. Timeline's other
+ * two contributions (`timeline:state`, `timeline:maintenance`) arrive as
+ * runtime CONTEXTS, which this filter never touches; only this one is a section.
+ * Naming it is inert on a profile without the timeline plugin.
+ */
+export const TIMELINE_SECTION_NAME = 'timeline:planning'
+
+/**
  * Prepended to the rendered workspace directory line.
  *
  * English, like every other string that reaches the model. A mixed-language
@@ -138,6 +154,7 @@ export function narrowSections(assembled, agent, options) {
     ...(options.keepPlanPolicy ? [PLAN_POLICY_SECTION_NAME] : []),
     ...(carriesRunCode ? PTC_SECTION_NAMES : []),
     LSP_SECTION_NAME,
+    TIMELINE_SECTION_NAME,
   ])
   const sections = assembled.sections.filter(section => keep.has(section?.name))
   if (sections.length === 0) return undefined

@@ -141,7 +141,7 @@ dsh plugin --profile <profile> add file:/absolute/path/to/dsh-plugins/packages/a
 不依赖 dsh 进程的一层（回归测试，改判定逻辑必跑）：
 
 ```bash
-cd packages/agent-preset && node --test test/    # 95 项全绿，含双挂载判定与配置覆盖
+cd packages/agent-preset && node --test test/    # 96 项全绿，含双挂载判定与配置覆盖
 ```
 
 ```bash
@@ -361,6 +361,12 @@ cp presets/qingyu/local/AGENTS.md "$DSH_HOME/qingyu/AGENTS.md"
 | `prompt` | `keepPlanPolicy` | `true` | 是否保留 plan 模式的 `plan:policy` 段。plan 模式只靠这段约束，关掉等于放弃 plan 模式 |
 | `prompt` | `includeWorkspaceLine` | `true` | 是否在 persona 末尾追加「Your working directory is …」 |
 
+`prompt.mjs` 按 **allowlist** 过滤系统提示段，只保留：persona、plan 模式 `plan:policy`
+（受上面开关）、PTC 传输段（仅 wire 带 `run_code` 时）、`tool:lsp`、以及宿主
+`@deepseek-ai/dsh-timeline` 的 `timeline:planning` 段（任务树更新时机的指引；无 timeline 的
+profile 上不存在，无副作用）。其它 section 一律丢弃。timeline 的 `timeline:state` /
+`timeline:maintenance` 是 runtime context（不是 section），不经过这个过滤。
+
 ---
 
 ## 卸载
@@ -453,7 +459,7 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
   对 `path.win32` 不是，`resolve()` / `join()` 于是拼出 cwd 前缀、`displayPath` 的前缀也拼出反斜杠。
   这是**测试与实现的路径契约不一致**，不是实现 bug（`lib/` 未改）。修法是让测试用同一套 `path`
   函数构造期望值（`resolve(tmpdir(), ...)`、`join(root, ...)`），断言口径随平台走而不是绕开断言。
-  现在 `node --test test/` 在两平台都是 95 项全绿（见 CHANGELOG v1.0.6）。
+  现在 `node --test test/` 在两平台都是 96 项全绿（见 CHANGELOG v1.0.6 / v1.0.7）。
 
 
 ---

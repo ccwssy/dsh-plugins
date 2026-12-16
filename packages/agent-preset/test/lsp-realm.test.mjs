@@ -236,3 +236,20 @@ test('the LSP guidance section survives the prompt filter', () => {
   const sections = narrowSections(assembled, undefined, { keepPlanPolicy: true, includeWorkspaceLine: false })
   assert.deepEqual(sections.map(section => section.name), ['deployment:persona-prefix', 'tool:lsp'])
 })
+
+test('the Timeline guidance section survives the prompt filter', () => {
+  // Same allowlist hole as `tool:lsp`: the host-scope timeline plugin registers
+  // its planning guidance as a SECTION, so a preset that did not name
+  // `timeline:planning` shipped the timeline tools without the paragraph that
+  // says when to update the task tree.
+  const assembled = {
+    sections: [
+      { name: 'deployment:persona-prefix', text: 'persona' },
+      { name: 'timeline:planning', text: 'Update the task tree at meaningful checkpoints' },
+      { name: 'timeline:unrelated', text: 'drop me' },
+    ],
+    tools: [],
+  }
+  const sections = narrowSections(assembled, undefined, { keepPlanPolicy: true, includeWorkspaceLine: false })
+  assert.deepEqual(sections.map(section => section.name), ['deployment:persona-prefix', 'timeline:planning'])
+})
