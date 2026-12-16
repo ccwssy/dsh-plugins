@@ -50,6 +50,7 @@
     "examples/usage.mjs",
     "cordis.patch.yml",
     "platform",
+    "scripts",
     "README.md",
     "README.en.md",
     "LICENSE",

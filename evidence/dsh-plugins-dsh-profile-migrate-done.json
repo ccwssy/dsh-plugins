@@ -1,0 +1,103 @@
+{
+  "task": "dsh-plugins-dsh-profile-migrate",
+  "author": "小鱼2",
+  "sessionId": "session-e07eb59e-52d1-42ed-b799-d32bf86ba22a",
+  "turns_ended": 1,
+  "git_status": "M packages/dispatch-hub/CHANGELOG.md / M packages/dispatch-hub/README.md / M packages/dispatch-hub/package.json / ?? packages/dispatch-hub/scripts/ / ?? packages/dispatch-hub/test/migrate-profile.test.mjs（evidence/ 与 report/ 是 gitignored 产物）",
+  "main_sha256": "bd840aacafafa61a40e8d1e9f959d83bcbce08b1ce6cf1f838fb3aa0805df0ca",
+  "deliverables": [
+    "packages/dispatch-hub/scripts/migrate-profile.mjs",
+    "packages/dispatch-hub/test/migrate-profile.test.mjs",
+    "packages/dispatch-hub/README.md（新增「profile 迁移脚本」小节）",
+    "packages/dispatch-hub/CHANGELOG.md（Unreleased 条目）",
+    "packages/dispatch-hub/package.json（files 增列 scripts）",
+    "evidence/dsh-plugins-dsh-profile-migrate-evidence.json",
+    "evidence/dsh-plugins-dsh-profile-migrate-done.json",
+    "report/dsh-plugins-dsh-profile-migrate-report.md"
+  ],
+  "checks": [
+    {
+      "id": "migrate-script",
+      "name": "migrate-profile.mjs 落盘（--dry-run 默认 / --apply / --hub-ref|--hub-version / --event-url / --event-token|--event-token-file / --json / 退出码 0·1）",
+      "pass": true
+    },
+    {
+      "id": "tests-new",
+      "name": "node --test packages/dispatch-hub/test/migrate-profile.test.mjs → 8/8 通过、exit 0（E3 五条 + usage/缺 cordis/hub-ref 覆盖）",
+      "pass": true
+    },
+    {
+      "id": "selftest-baseline",
+      "name": "全量 node --test packages/dispatch-hub/test/：122 tests、121 pass / 1 fail；fail 是既有 registry.test.mjs（Windows 路径断言，改动前基线亦 1 fail）",
+      "pass": true
+    },
+    {
+      "id": "mutations",
+      "name": "变异 5 条（≥4）逐条真注真跑：新测试文件 red exit 1 → 还原 sha256 一致 → green exit 0",
+      "pass": true
+    },
+    {
+      "id": "docs-trio",
+      "name": "README 小节 + CHANGELOG Unreleased + package.json files 增列 scripts（包内 pack 清单已验证含脚本）",
+      "pass": true
+    },
+    {
+      "id": "generalization-grep",
+      "name": "通用化 grep（lib/presets/index.js/cordis.patch.yml）0 命中",
+      "pass": true
+    },
+    {
+      "id": "no-real-profile-touched",
+      "name": "真实 profile（I:\\dsh-data\\.dsh\\profiles\\desktop|web）只读未动；未 pnpm install、未重启宿主",
+      "pass": true
+    },
+    {
+      "id": "profile-migration-real",
+      "name": "真实 profile 上的 --apply 迁移 + pnpm install + 重启面板由主控裁定/执行",
+      "pass": false
+    },
+    {
+      "id": "commit-push-tag",
+      "name": "git commit/push/tag（scripts/、test/、docs 改动）由主控做",
+      "pass": false
+    }
+  ],
+  "leftovers": [
+    {
+      "id": "registry-test-windows",
+      "blocking": true,
+      "why_not_checked": "packages/dispatch-hub/test/registry.test.mjs 的路径期望写死 POSIX 分隔符（/data/.dsh/...），Windows 上 path.join 产出反斜杠 → 该文件在变动前基线就红（113 pass/1 fail）；施工书 §6 禁止改既有测试断言，未动",
+      "proposed_action": "主控裁定：给 registry.test.mjs 的期望值加 path 平台无关（或 path.sep 归一），以便 Windows 端全量 node --test 也能绿；本单未擅自改"
+    },
+    {
+      "id": "profile-migration-real",
+      "blocking": false,
+      "why_not_checked": "施工书 §6 禁止对真实 profile 跑 --apply（I:\\dsh-data\\.dsh\\profiles\\desktop 主控已手工迁完；web 仍旧态），本机只读核对过形态、未写",
+      "proposed_action": "主控在 240 desktop/web 上先 --dry-run 后 --apply，再把 profile 里 pnpm install + 重启面板；另可用主控侧 web（Linux）实机形态复核 fixture 差异"
+    },
+    {
+      "id": "real-profile-form-diff",
+      "blocking": false,
+      "why_not_checked": "实机 web 的 cordis.patch.yml（240 侧）看不到独立 - id: dsh-approval-rt 块与 insert 块，只有 - id: dsh-web-submit；与施工书描述的 web 形态（有 insert + 独立 approval-rt 块）不一致。按施工书要求如实上报，未擅改需求",
+      "proposed_action": "主控确认如何在 240 web 这个旧态 profile 上执行迁移；脚本对两种形态都能幂等处理（fixture a/b 覆盖）"
+    },
+    {
+      "id": "deploy-restart",
+      "blocking": false,
+      "why_not_checked": "未 pnpm install、未重启 panel/桥（红线）",
+      "proposed_action": "主控在部署窗口执行 pnpm install 并重启（dsh web / 桌面壳）"
+    },
+    {
+      "id": "commit-push-tag",
+      "blocking": false,
+      "why_not_checked": "禁 commit/push/tag，改动留在工作区",
+      "proposed_action": "主控验收后 commit；如要随包发布，打 dsh-dispatch-hub@1.0.0/后续 patch tag（本单未 bump 版本号）"
+    },
+    {
+      "id": "packcheck-npm-path",
+      "blocking": false,
+      "why_not_checked": "node packcheck.mjs 在本机 spawnSync('npm') 得 ENOENT（PATH 上只有 npm.ps1/npm.cmd）；改用 npm.cmd pack --dry-run --json 验证了 scripts/migrate-profile.mjs 进包",
+      "proposed_action": "主控可在 Linux 侧跑 make packcheck 复核；如需，可把 packcheck 的 npm 调用换成 npm.cmd（未擅改）"
+    }
+  ]
+}
