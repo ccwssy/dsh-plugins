@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <!-- 工作区置顶：三条工作区行里，被新会话选中的那一行升到最上。
+       主体是行 + 上移箭头，只用相邻插件的低饱和色。 -->
+  <rect x="7" y="7" width="16" height="4.2" rx="2.1" fill="#3f7d6e"/>
+  <rect x="7" y="16" width="16" height="4.2" rx="2.1" fill="#3f7d6e" opacity="0.45"/>
+  <rect x="7" y="25" width="16" height="4.2" rx="2.1" fill="#3f7d6e" opacity="0.25"/>
+  <path d="M26.5 27.5V9.5m0 0-4 4m4-4 4 4" stroke="#c2603f" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
