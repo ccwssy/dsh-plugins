@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace bump",
+    "description": "When a new session appears, moves its workspace to the top of the sidebar workspace list and opens that session. When several workspaces have new sessions, they are ordered by new-session time with the newest first."
+  }
+}

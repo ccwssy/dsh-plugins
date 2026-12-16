@@ -1,0 +1,7 @@
+# dsh-workspace-bump bundle patch：向 profile 插入本插件。
+#
+# 纯 Web Client 插件：Host 半只有空的 apply()，功能全在 client.js 里
+# （见 README.md）。工作区顺序与打开会话都走 dsh 公开的 Client 服务。
+- insert:
+    - id: dsh-workspace-bump
+      name: 'dsh-workspace-bump'

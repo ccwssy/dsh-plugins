@@ -14,13 +14,14 @@ DeepSeek Harness（dsh）**自研插件**的 monorepo。所有包都是 dsh 生�
 | `packages/plugin-turn-guard` | `dsh-guard-turn-complete`（完工守卫） | 0.2.1 | 堵假完成：turn 即将判 completed 但最后一步无 `tool call` 时注入续跑消息 | `~/.dsh/profiles/{headless,web}` |
 | `packages/web-submit` | `dsh-web-submit`（headless 派工通道） | 0.9.7 | 把 CLI 提交的任务跑进**正在运行的** dsh web 进程（`/x/headless` 九个端点 + SSE），UI 实时可见；另开一台独立 A2A 监听（默认 19912）跑 `/a2a` | `~/.dsh/profiles/web` |
 | `packages/approval-rt` | `dsh-approval-rt`（审批回传） | 0.3.1 | 无人值守会话的越界提权请求转给远程操作者回填 `allowed-once` / `rejected`，超时兜底判拒绝；收尾后的记录保留 `sessionId` / `callId`，可反查归属 | `~/.dsh/profiles/web`；**依赖 web-submit** |
+| `packages/workspace-bump` | `dsh-workspace-bump`（工作区自动置顶） | 0.1.0 | Web 侧边栏：有新会话的工作区自动移到工作区列表最顶端并打开该新会话；多工作区按新会话时间最新在前 | `~/.dsh/profiles/web`（只对 Web UI 有意义） |
 
 `approval-rt` 的审批面没有自己的端口，它挂在 `web-submit` 那台独立监听的
 `/approvals` 前缀下，复用同一份 Bearer token 与伪造闸。所以两者必须同装，
 且 `web-submit` 的 `a2aListenPort` ≠ 0、token 非空，否则 `approval-rt` 完全不接管
 （行为与没装一致）。
 
-四个包都做了插件管理器卡片的中文本地化（`locale/en.json` + `locale/zh.json`）。
+五个包都做了插件管理器卡片的中文本地化（`locale/en.json` + `locale/zh.json`）。
 
 > **插件卡片支持双语，预设显示名不支持。** `dsh-agent-preset-registry` 的 `list()`
 > 直接把 `preset.yml` 的 `name` 当字符串传给 UI（`dsh-agent-preset-registry/lib/index.js`），
@@ -39,6 +40,7 @@ DeepSeek Harness（dsh）**自研插件**的 monorepo。所有包都是 dsh 生�
 | `plugin-turn-guard` | `>=0.2.2-rc.5 <0.3.0` | `>=22.19` |
 | `approval-rt` | `>=0.2.2-rc.5 <0.3.0` | `>=22.19` |
 | `web-submit` | `>=0.2.1-alpha.4 <0.4.0` | `>=20` |
+| `workspace-bump` | `>=0.3.0-rc.2 <0.4.0` | `>=20` |
 
 ### 旧 dsh 用旧插件，不为旧运行时做兼容分支
 
@@ -69,6 +71,7 @@ dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/agent-pre
 dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/plugin-turn-guard'
 dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/web-submit'
 dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/approval-rt'
+dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/workspace-bump'
 ```
 
 装 `headless` profile 时把 `--profile web` 换成 `--profile headless`（`web-submit` /
@@ -81,7 +84,7 @@ dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/approval-
 dsh plugin --profile web add 'file:/path/to/dsh-plugins/packages/agent-preset'
 ```
 
-**代价**：四个包指向同一个仓，pnpm 按 commit 取 tarball，所以任一个包发版会让其余包的 lock
+**代价**：五个包指向同一个仓，pnpm 按 commit 取 tarball，所以任一个包发版会让其余包的 lock
 指向同一快照。好处是版本天然对齐，坏处是不能只更新一个而不动其它。
 
 ## 目录约定
@@ -106,7 +109,7 @@ dsh-plugins/
 各包自带 `node --test` 用例，在包目录内直接跑（用例文件自动发现）：
 
 ```bash
-cd packages/plugin-turn-guard && npm test     # 三个 JS 包都配了 scripts.test
+cd packages/plugin-turn-guard && npm test     # 四个 JS 包都配了 scripts.test（workspace-bump 含单测）
 cd packages/web-submit && make test           # 该包没配 scripts.test，用 Makefile 目标
 ```
 
