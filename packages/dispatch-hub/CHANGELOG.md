@@ -1,5 +1,15 @@
 ## Unreleased
 
+### 文档 · 1.0.0 改名后的旧名引用收口（无实现/行为变化）
+
+- 现役描述改新名：`packages/agent-preset/presets/qingyu/pc240/AGENTS.md` 的「宿主插件
+  `dsh-web-submit` 自带的 `a2a_call`」与 `dsh-web-submit.a2aPeers` → `dsh-dispatch-hub`；
+  根 `AGENTS.md` / `ARCHITECTURE.md` 的 `dsh-web-submit` 安装态漂移旧段标注「已随 1.0.0
+  合并改名退役」（`report/dsh-plugins-web-submit-deploy-drift-report.md` 引用路径保留）。
+- 保留不动：`README.md` / 本包 `README.md` / `README.en.md` 的旧名引用（全部在迁移提示或
+  历史说明语境）、`scripts/migrate-profile.mjs` 与 `test/migrate-profile.test.mjs` 对旧名/旧路径的
+  识别、CHANGELOG 与 evidence/report/docs 历史条目。
+
 ### 测试 · registry 断言平台无关（Windows 端 `node --test` 全绿，无实现/行为变化）
 
 - `test/registry.test.mjs`：`registryDir` 期望值改由 `join(...)` 构造；假 fs 的文件键、目录前缀改用
