@@ -19,7 +19,7 @@
  * @author 喵
  */
 import assert from "node:assert/strict";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
   REGISTRY_DIRNAME,
   STALE_AFTER_MS,
@@ -58,12 +58,12 @@ function fakeFs(seed = {}) {
       files.delete(path);
     },
     readdirSync(dir) {
-      const prefix = dir.endsWith("/") ? dir : dir + "/";
+      const prefix = join(dir, sep);
       const names = [];
       for (const key of files.keys()) {
         if (key.startsWith(prefix)) {
           const rest = key.slice(prefix.length);
-          if (!rest.includes("/")) names.push(rest);
+          if (!rest.includes(sep)) names.push(rest);
         }
       }
       return names;
@@ -77,15 +77,15 @@ function fakeFs(seed = {}) {
 
 // ── ① 路径解析 ─────────────────────────────────────────────────
 t("DSH_HOME 优先于 home", () => {
-  assert.equal(registryDir({ env: { DSH_HOME: "/data/.dsh" }, home: "/fixture/userdir" }), "/data/.dsh/" + REGISTRY_DIRNAME);
+  assert.equal(registryDir({ env: { DSH_HOME: "/data/.dsh" }, home: "/fixture/userdir" }), join("/data/.dsh", REGISTRY_DIRNAME));
 });
 
 t("无 DSH_HOME 回落 ~/.dsh", () => {
-  assert.equal(registryDir({ env: {}, home: "/fixture/userdir" }), "/fixture/userdir/.dsh/" + REGISTRY_DIRNAME);
+  assert.equal(registryDir({ env: {}, home: "/fixture/userdir" }), join("/fixture/userdir", ".dsh", REGISTRY_DIRNAME));
 });
 
 t("DSH_HOME 是空白串 → 仍走回落（不能被空白骗）", () => {
-  assert.equal(registryDir({ env: { DSH_HOME: "   " }, home: "/fixture/userdir" }), "/fixture/userdir/.dsh/" + REGISTRY_DIRNAME);
+  assert.equal(registryDir({ env: { DSH_HOME: "   " }, home: "/fixture/userdir" }), join("/fixture/userdir", ".dsh", REGISTRY_DIRNAME));
 });
 
 t("两者都拿不到 → undefined，不猜路径", () => {
@@ -120,7 +120,7 @@ t("发布写入成功，内容可解析", () => {
   const fs = fakeFs();
   const rec = instanceRecord({ version: "1.0.0", port: 4000 });
   assert.equal(publishInstance(rec, { dir: "/reg", fs }), true);
-  const written = fs.files.get("/reg/" + entryFileName(rec));
+  const written = fs.files.get(join("/reg", entryFileName(rec)));
   assert.equal(JSON.parse(written).port, 4000);
 });
 
@@ -143,7 +143,7 @@ t("撤销删掉自己的条目", () => {
   const rec = instanceRecord({ version: "1.0.0", port: 4001 });
   publishInstance(rec, { dir: "/reg", fs });
   assert.equal(withdrawInstance(rec, { dir: "/reg", fs }), true);
-  assert.equal(fs.files.has("/reg/" + entryFileName(rec)), false);
+  assert.equal(fs.files.has(join("/reg", entryFileName(rec))), false);
 });
 
 // ── ④ 判活（核心）────────────────────────────────────────────────
@@ -196,8 +196,8 @@ t("目录不存在 → 空数组，不抛", () => {
 
 t("半写/损坏的 JSON 被跳过，不影响其他条目", () => {
   const fs = fakeFs({
-    "/reg/instance-1-1000.json": "{not json",
-    "/reg/instance-2-2000.json": JSON.stringify(instanceRecord({ pid: 2, port: 2000, now: () => NOW })),
+    [join("/reg", "instance-1-1000.json")]: "{not json",
+    [join("/reg", "instance-2-2000.json")]: JSON.stringify(instanceRecord({ pid: 2, port: 2000, now: () => NOW })),
   });
   const list = readInstances({ dir: "/reg", fs, now: () => NOW, isAlive: () => true });
   assert.equal(list.length, 1);
@@ -206,8 +206,8 @@ t("半写/损坏的 JSON 被跳过，不影响其他条目", () => {
 
 t("非 instance- 前缀的文件被忽略", () => {
   const fs = fakeFs({
-    "/reg/readme.json": "{}",
-    "/reg/instance-1-1.json.bak": "{}",
+    [join("/reg", "readme.json")]: "{}",
+    [join("/reg", "instance-1-1.json.bak")]: "{}",
   });
   assert.deepEqual(readInstances({ dir: "/reg", fs, now: () => NOW, isAlive: () => true }), []);
 });
