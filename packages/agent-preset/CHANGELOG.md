@@ -2,6 +2,35 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.0.7
+
+**补回被 prompt 白名单挡掉的 `timeline:planning` 段；任务清单纪律收紧更新时机。**
+
+为什么：`prompt.mjs` 的过滤是 allowlist，`@deepseek-ai/dsh-timeline`（host 插件）注册的规划
+指引是一段 **section**（`timeline:planning`）。青羽预设没列它，于是 web profile 的会话带着
+`timeline_*` 工具、却没有那段「什么时候更新任务树 / 交付前 `timeline_pull`」的指引——
+"meaningful checkpoints" 只剩工具描述里一句模糊的话，长 turn 里进度条常停着不动（那是用户
+唯一能看到的进度口）。与 v1.0.1 的 `tool:lsp` 是同一类洞（allowlist 漏列实际存在的段）。
+
+### 改动
+
+- `presets/qingyu/prompt.mjs`：allowlist 加 `timeline:planning`（`TIMELINE_SECTION_NAME`）。
+  没有 timeline 的 profile 上该段不存在，无副作用。timeline 的 `timeline:state` /
+  `timeline:maintenance` 是 runtime **context**，本来就不经过这个过滤。
+- `presets/qingyu/{local,pc240}/AGENTS.md`（gitignored 本地母版，不进 public 仓）：任务清单
+  纪律写清更新时机——每个可检查子步骤一结束就写；长操作 / 委派前先置 `active` + `note`，
+  拿到结果立即写回；只标 `active` 不写结果是 0 进度。
+- 不动 timeline 的 `reportsEnabled`，不动任何 profile 配置。
+- `VERSION` / `package.json` → 1.0.7；README 测试数 95 → 96。
+
+### 验证
+
+- `cd packages/agent-preset && node --test test/` → tests 96 / pass 96 / fail 0
+  （新增 1 条 `narrowSections` 用例，锁定 `timeline:planning` 被保留、未知段被丢）。
+- 无新增依赖。
+
+@author 喵
+
 ## v1.0.6
 
 **README 与现状对齐：撤掉两条过期告警（LSP 默认清单、「3 项既有失败」），并把回归测试数量改对。**
