@@ -60,6 +60,19 @@ if (turnEnds && this.inbox.nextStep.length === 0) break;
 > C2 单独使用会把**所有正常任务的收尾报告**判成假完成（收尾本来就不调工具）。
 > 这是 v1.0.0 的结构性缺陷，v1.0.1 用 C3+C4 联合判定修正。
 
+### reasoning-only 分支（v0.4.0）
+
+对外 `text` 为空时 C3/C4 不适用 —— 词表只看对外文本，`reasoning` 块**永不计入**
+（它是内部独白，混多语言、自我对话与被截断的工具意图，喂进正则会大量误判）。
+若该 step 存在**非空 `reasoning` 块**（结构事实 `hasReasoning`），且满足 C1（可恢复
+finish）＋ C2（无 tool call），则按**结构性空转**处置；触发与 reasoning 写了什么无关。
+
+| 有 tool call | 对外 text | 有非空 reasoning | 动作 |
+|---|---|---|---|
+| 否 | 空 | 是 | **注入续跑**（`why=reasoning-only`，受 C5 约束）|
+| 否 | 空 | 空 / 空白 / 无 | 不干预（`why=empty-text`）|
+| 否 | 非空 | — | 走上面的 C3/C4 真值表（结论不变）|
+
 ## 4. 护栏
 
 | 护栏 | 实现 |
@@ -137,7 +150,7 @@ cd ~/.dsh/profiles/<profile> && rm -rf node_modules/dsh-guard-turn-complete && p
 ## 6. 验证
 
 ```bash
-# 单测（34 项，含 V2/V3/V4/V5 场景与 v0.3.0 的耗尽告警）
+# 单测（39 项，含 V2/V3/V4/V5 场景、v0.3.0 的耗尽告警、v0.4.0 的 reasoning-only）
 npm test
 
 # V1 能加载

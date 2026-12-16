@@ -3,6 +3,36 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)，版本号形如 `x.y.z`（不带 `v` 前缀）。
 「升级后维护」见 `README.md`。
 
+## [0.4.0] - 2026-12-16
+
+**reasoning-only stop 不再静默放行：末步只有 reasoning、无对外文本、无 tool call 时注入续跑。**
+
+现场样本 `session-6047aacf`（provider `commandcode`、model `deepseek/deepseek-v4.1-flash`）：
+seq 119 / 189 / 719 / 1004 的末步是 `{type:'reasoning', text}`，既无 `text` 块也无
+`tool-call` 块，finish 为 `stop`。`llm-retry` 只覆盖失败码，合法 stop 不触发重试；
+旧护栏在 `empty-text` 这一步早退放行，内核记 `completed`，任务中断且没有任何任务级恢复，
+只能靠用户手打「继续」。本版把这种**结构性空转**识别出来。
+
+判据（只看形状，与 reasoning 里写了什么无关）：
+
+| 事实 | 来源 |
+|---|---|
+| 无对外文本 | 既有 `hasText`（`readAssistantText` 只收 `text` 块，reasoning 不计入）|
+| 无 tool call | 既有 `hasToolCall` |
+| 有非空 reasoning 块 | 新增事实 `hasReasoning`（v0.4.0，只判断存在性）|
+| finish 为 `stop` / `tool-calls` | 既有 C1 |
+
+以上同时成立 → 在既有 `maxResume` 额度内注入一次续跑（`why=reasoning-only`）；
+达上限 → 放行，并沿用既有耗尽告警留痕。
+
+- **不把 reasoning 并入对外文本词表**：reasoning 是内部独白（实测混多语言、自我对话、
+  被截断的工具意图），喂进 promise/done/negated/partial 正则会制造大量误判；触发只靠结构。
+- 既有真值表（有对外 `text` 的收尾）结论不变；空 / 空白 reasoning 仍按 `empty-text` 放行；
+  有 tool-call、非可恢复 finish、`aborted`、`disabled` 均不注入（与旧一致）。
+- 既有两行续跑日志逐字不变；新形态沿用同一行文案与耗尽告警。
+- `maxResume` 默认值与合法区间、`config.js` 范围校验、运行时依赖均未动。
+- 单测 34 → 39 项，全绿。
+
 ## [0.3.0] - 2026-12-13
 
 **续跑耗尽不再静默：四种「不续跑」原因在日志层可区分。**

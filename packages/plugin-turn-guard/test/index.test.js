@@ -132,6 +132,8 @@ test('readAssistantRecord 提取判定事实', () => {
         hasPromise: true, hasDoneClaim: false,
         // v0.2.1 新增判据：否定/客套、部分完成、子动作完成
         negated: false, partial: false, subStep: false,
+        // v0.4.0 新增事实：是否存在非空 reasoning 块（与对外文本分离）
+        hasReasoning: false,
     });
     assert.equal(readAssistantRecord(assistantEvent({ interrupted: true })), undefined);
     assert.equal(readAssistantRecord({ type: 'turn/end', data: {} }), undefined);
@@ -423,4 +425,137 @@ test('dryRun:true 时「本应耗尽」也要有痕迹，且绝不注入', async
     assert.equal(host.injected.length, 0, 'dryRun 下永不注入');
     assert.match(host.logs[0], /^dsh: turn-guard: \[dry-run\] 本应第 1 次续跑（turn=1, step=5, reason=最后一步无 tool call）\n$/);
     assert.match(host.logs[1], /^dsh: turn-guard: \[dry-run\] 本应已耗尽续跑额度（why=max-resume-reached, maxResume=1, resumeCount=1, turn=1, step=5）\n$/);
+});
+
+// ── v0.4.0：reasoning-only stop 结构性空转 ────────────────────────────────
+// 现场样本 session-6047aacf seq 119/189/719/1004：末块是 `{type:'reasoning', text}`
+// （字段名就是 text，非 reasoning），无对外 text、无 tool-call，finish=stop。
+// 旧实现走到 empty-text 早退放行成 completed，模型靠用户手打「继续」才恢复。
+
+test('reasoning-only：finish=stop/tool-calls 首次命中 -> 注入一次，why=reasoning-only', async (t) => {
+    for (const finish of ['stop', 'tool-calls']) {
+        const host = mountHost(t, { enabled: true, maxResume: 1, dryRun: false });
+        host.appendEvent({ type: 'turn/start', data: { turn: 1 } });
+        host.appendEvent(assistantEvent({
+            turn: 1, step: 20,
+            blocks: [{ type: 'reasoning', text: 'Let me check the next file before answering.' }],
+            finish,
+        }));
+        await host.stopTurn(1);
+
+        assert.equal(host.injected.length, 1, `finish=${finish} 必须注入续跑`);
+        assert.match(host.injected[0].content[0].text, /自动续跑（第 1\/1 次）/);
+        // 既有两行续跑日志逐字不变。
+        assert.deepEqual(host.logs, ['dsh: turn-guard: 第 1 次续跑（turn=1, step=20, reason=最后一步无 tool call）\n']);
+    }
+
+    const record = readAssistantRecord(assistantEvent({
+        turn: 1, step: 20, blocks: [{ type: 'reasoning', text: 'thinking…' }], finish: 'stop',
+    }));
+    assert.equal(record.hasText, false);
+    assert.equal(record.hasReasoning, true);
+    assert.equal(decideResume({
+        enabled: true, aborted: false, turn: 1, record, resumeCount: 0, maxResume: 1,
+    }).why, 'reasoning-only');
+});
+
+test('reasoning-only：续跑达到 maxResume 后放行，并留下可 grep 的耗尽告警', async (t) => {
+    const host = mountHost(t, { enabled: true, maxResume: 1, dryRun: false });
+    host.appendEvent({ type: 'turn/start', data: { turn: 1 } });
+    host.appendEvent(assistantEvent({
+        turn: 1, step: 104, blocks: [{ type: 'reasoning', text: 'I still need to fix the parser.' }],
+    }));
+    await host.stopTurn(1);
+    await host.stopTurn(1);
+
+    assert.equal(host.injected.length, 1, '上限 1 只允许注入 1 次');
+    const exhausted = host.logs.filter((line) => line.includes('续跑额度已耗尽'));
+    assert.equal(exhausted.length, 1, `耗尽告警应恰好一条，实际日志：${JSON.stringify(host.logs)}`);
+    assert.match(exhausted[0],
+        /^dsh: turn-guard: 续跑额度已耗尽（why=max-resume-reached, maxResume=1, resumeCount=1, turn=1, step=104）\n$/);
+    assert.equal(host.logs[0],
+        'dsh: turn-guard: 第 1 次续跑（turn=1, step=104, reason=最后一步无 tool call）\n');
+});
+
+test('反向：有对外文本 / 有 tool-call / 非可恢复 finish / 被中断 / 禁用都不注入', async (t) => {
+    const reasoning = [{ type: 'reasoning', text: 'Let me think about the plan.' }];
+    const cases = [
+        // 正常收尾报告：有对外 text（含完成词）-> done-claimed，不注入
+        ['normal-text', [{ type: 'text', text: '我先核对了全部条目，全部完成。' }], 'stop', false, 'done-claimed'],
+        // 有 tool-call 的 step 即便带 reasoning 也不注入
+        ['tool-call', [...reasoning, { type: 'tool-call' }], 'tool-calls', false, 'has-tool-call'],
+        // 非可恢复 finish 一律不碰
+        ['finish=aborted', reasoning, 'aborted', false, 'finish=aborted'],
+        ['finish=max-tokens', reasoning, 'max-tokens', false, 'finish=max-tokens'],
+        ['finish=error', reasoning, 'error', false, 'finish=error'],
+        // 可恢复 finish，但插件被禁用
+        ['disabled', reasoning, 'stop', false, 'disabled'],
+        // 信号被中断
+        ['aborted-signal', reasoning, 'stop', true, 'aborted'],
+    ];
+    for (const [label, blocks, finish, signalAborted, why] of cases) {
+        const host = mountHost(t, { enabled: why !== 'disabled', maxResume: 1, dryRun: false });
+        host.appendEvent({ type: 'turn/start', data: { turn: 1 } });
+        host.appendEvent(assistantEvent({ turn: 1, step: 3, blocks, finish }));
+        await host.stopTurn(1, signalAborted ? { aborted: true } : undefined);
+
+        assert.equal(host.injected.length, 0, `${label} 不得注入`);
+        assert.equal(decideResume({
+            enabled: why !== 'disabled',
+            aborted: signalAborted,
+            turn: 1,
+            record: readAssistantRecord(assistantEvent({ turn: 1, step: 3, blocks, finish })),
+            resumeCount: 0,
+            maxResume: 1,
+        }).why, why, `${label} 的判定理由`);
+    }
+});
+
+test('隔离性：reasoning 里的承诺词 / 完成词不进入对外文本词表，触发只靠结构', async (t) => {
+    // reasoning 内容是内部独白：里面有承诺词与完成词，结论仍应由「结构」决定。
+    const reasoningText = '接下来我将列出文件。全部完成，提交就是了。';
+    const record = readAssistantRecord(assistantEvent({
+        turn: 1, step: 7, blocks: [{ type: 'reasoning', text: reasoningText }],
+    }));
+    assert.equal(record.hasText, false);
+    assert.equal(record.hasReasoning, true);
+    assert.equal(record.hasPromise, false, 'reasoning 里的承诺词不得进 C3');
+    assert.equal(record.hasDoneClaim, false, 'reasoning 里的完成词不得进 C4');
+
+    // ① 带完成词的 reasoning-only 仍注入（完成词不该压制结构性空转）
+    const withDone = await runOneTurn(t, {}, undefined, {
+        blocks: [{ type: 'reasoning', text: reasoningText }],
+    });
+    assert.equal(withDone.injected.length, 1);
+    assert.match(withDone.logs[0], /^dsh: turn-guard: 第 1 次续跑（/);
+
+    // ② 没有任何承诺词的 reasoning-only 也注入（不是靠 reasoning 内容命中词表）
+    const noPromise = await runOneTurn(t, {}, undefined, {
+        blocks: [{ type: 'reasoning', text: 'The weather is fine today.' }],
+    });
+    assert.equal(noPromise.injected.length, 1);
+
+    // ③ 对照：同一段完成词若是对外 text，就按既有真值表走 done-claimed 不注入
+    const asText = await runOneTurn(t, {}, '全部完成，提交就是了。');
+    assert.equal(asText.injected.length, 0);
+});
+
+test('reasoning-only 边界：空 / 空白 reasoning 不算空转，仍按 empty-text 放行', async (t) => {
+    for (const blocks of [
+        [{ type: 'reasoning', text: '   \n ' }],
+        [{ type: 'reasoning' }],
+    ]) {
+        const record = readAssistantRecord(assistantEvent({ turn: 1, blocks }));
+        assert.equal(record.hasReasoning, false);
+        assert.equal(decideResume({
+            enabled: true, aborted: false, turn: 1, record, resumeCount: 0, maxResume: 1,
+        }).why, 'empty-text');
+
+        const host = mountHost(t, { enabled: true, maxResume: 1, dryRun: false });
+        host.appendEvent({ type: 'turn/start', data: { turn: 1 } });
+        host.appendEvent(assistantEvent({ turn: 1, blocks }));
+        await host.stopTurn(1);
+        assert.equal(host.injected.length, 0);
+        assert.equal(host.logs.length, 0);
+    }
 });
