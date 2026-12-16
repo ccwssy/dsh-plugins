@@ -1,0 +1,106 @@
+{
+  "task": "dsh-plugins-dsh-dispatch-hub",
+  "author": "小鱼",
+  "sessionId": "session-85de8da6-c128-410b-946c-7004bef7fea5",
+  "turns_ended": 1,
+  "git_status": "uncommitted working tree changes（主控验收后 commit/push/tag）",
+  "main_sha256": "115209bf0b195fbc65e3045e2ac058f6a695a9e5128c63119d1af68761fb942d",
+  "deliverables": [
+    "packages/dispatch-hub/**",
+    "evidence/dsh-plugins-dsh-dispatch-hub-evidence.json",
+    "evidence/dsh-plugins-dsh-dispatch-hub-done.json",
+    "report/dsh-plugins-dsh-dispatch-hub-report.md"
+  ],
+  "checks": [
+    {
+      "id": "selftest",
+      "name": "node --test packages/dispatch-hub/test/ 全绿（114/114）",
+      "pass": true
+    },
+    {
+      "id": "identity-literals",
+      "name": "/x/headless/health plugin=dsh-dispatch-hub、实例目录 dispatch-hub-instances、cookie storages/dsh-dispatch-hub/cookie",
+      "pass": true
+    },
+    {
+      "id": "approval-merge",
+      "name": "审批回传并入 hub：webSubmitApprovals 服务 + /approvals 语义逐条一致 + 未接管判据",
+      "pass": true
+    },
+    {
+      "id": "event-push",
+      "name": "事件外推：payload/Bearer/本地去重/有界队列/指数退避/开关与 warn 一次",
+      "pass": true
+    },
+    {
+      "id": "mutations",
+      "name": "变异 6 条（≥4）逐条真注真跑 red→green，还原 sha256 一致",
+      "pass": true
+    },
+    {
+      "id": "version-trio",
+      "name": "VERSION + package.json.version = 1.0.0；engines/peerDependencies 交集；dsh.engines 不再写",
+      "pass": true
+    },
+    {
+      "id": "approval-rt-removed",
+      "name": "packages/approval-rt 已删除，迁移说明入了 hub CHANGELOG",
+      "pass": true
+    },
+    {
+      "id": "docs-localization",
+      "name": "README/README.en/CHANGELOG/CHANGELOG.en/locale/根 README/AGENTS/ARCHITECTURE 更新",
+      "pass": true
+    },
+    {
+      "id": "generalization-grep",
+      "name": "通用化 grep（zgk/绝对路径/内网 IP 等）0 命中",
+      "pass": true
+    },
+    {
+      "id": "old-name-grep",
+      "name": "代码/测试/配置无旧名字面量残留（0 命中）",
+      "pass": true
+    },
+    {
+      "id": "packcheck-smoke",
+      "name": "packcheck（可写 npm 缓存）与 smoke-import 通过",
+      "pass": true
+    },
+    {
+      "id": "profile-migration",
+      "name": "profile 依赖迁移（path:/packages/dispatch-hub、移除 approval-rt）由主控部署窗口执行",
+      "pass": false
+    },
+    {
+      "id": "deploy-e2e",
+      "name": "两侧部署 / 重启 dsh-web / 真打桥 /internal/event 的 e2e 由主控做",
+      "pass": false
+    },
+    {
+      "id": "commit-push-tag",
+      "name": "git commit/push/tag（dsh-dispatch-hub@1.0.0）由主控做",
+      "pass": false
+    }
+  ],
+  "leftovers": [
+    {
+      "id": "profile-migration",
+      "blocking": false,
+      "why_not_checked": "需求书禁止本单改 ~/.dsh/profiles、禁部署",
+      "proposed_action": "主控把 profile 依赖从 path:/packages/web-submit 改为 path:/packages/dispatch-hub 并移除 dsh-approval-rt，重启 dsh-web"
+    },
+    {
+      "id": "deploy-e2e",
+      "blocking": false,
+      "why_not_checked": "未部署、未重启宿主、未真打桥/飞书（需求书红线）",
+      "proposed_action": "两侧交付后由主控统一部署，验证 /x/headless/health plugin=dsh-dispatch-hub、dispatch-hub-instances 与 /internal/event 外推"
+    },
+    {
+      "id": "commit-push-tag",
+      "blocking": false,
+      "why_not_checked": "禁 commit/push/tag，改动留工作区",
+      "proposed_action": "主控验收后 commit/push 并打 dsh-dispatch-hub@1.0.0 tag"
+    }
+  ]
+}

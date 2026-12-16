@@ -1,0 +1,77 @@
+{
+  "name": "dsh-dispatch-hub",
+  "version": "1.0.0",
+  "description": "dsh 宿主侧派工链唯一服务插件：/x/headless 入站派工面 + 实例登记 + A2A/审批面 + a2a_call 出站 + 会话事件外推 · DeepSeek Harness plugin: the single dispatch-chain hub inside the live dsh web process — /x/headless submit/status/events/cancel, instance registry, A2A v1.0 surface with /approvals round-trip, outbound a2a_call, and session event push.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./a2a-server": "./a2a-server.js",
+    "./approvals": "./approvals-host.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.4"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh": ">=0.2.2-rc.5 <0.4.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-settings-general",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "a2a.js",
+    "a2a-server.js",
+    "a2a-tool.js",
+    "approvals-host.js",
+    "security-gates.js",
+    "client.js",
+    "examples/usage.mjs",
+    "cordis.patch.yml",
+    "platform",
+    "README.md",
+    "README.en.md",
+    "LICENSE",
+    "Makefile",
+    "locale",
+    "icon.svg",
+    "VERSION"
+  ],
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "plugin",
+    "headless",
+    "web",
+    "a2a",
+    "approval",
+    "dispatch-hub",
+    "cordis"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.19",
+    "dsh": ">=0.2.2-rc.5 <0.4.0"
+  }
+}

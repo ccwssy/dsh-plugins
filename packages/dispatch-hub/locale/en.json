@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Dispatch Hub",
+    "description": "The single dispatch-chain plugin on the dsh host side: run CLI-submitted tasks inside the live dsh web process (/x/headless submit, status + health, SSE live events), serve an A2A v1.0 endpoint (/a2a), route sandbox approvals (/approvals with timeout fallback and 409 semantics) plus outbound a2a_call, and push key session events to the bridge's /internal/event; instance registry, credential cookie and health identity are all dsh-dispatch-hub."
+  }
+}

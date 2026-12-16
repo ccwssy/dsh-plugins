@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "派工枢纽",
+    "description": "dsh 宿主侧派工链的唯一服务插件：把 CLI 提交的任务跑进正在运行的 dsh web 进程（/x/headless 提交、status + health、SSE 实时事件），提供 A2A v1.0 服务端（/a2a）、审批回传（/approvals，含超时判拒与 409 语义）与出站 a2a_call，并把会话关键事件外推到桥的 /internal/event；实例登记目录 dispatch-hub-instances、凭据 cookie 与健康特征统一为 dsh-dispatch-hub。"
+  }
+}

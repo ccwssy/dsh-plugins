@@ -1,0 +1,408 @@
+{
+  "task": "dsh-plugins-dsh-dispatch-hub",
+  "author": "小鱼",
+  "package": "dsh-dispatch-hub",
+  "version": "1.0.0",
+  "files": [
+    {
+      "path": "packages/dispatch-hub/.gitignore",
+      "sha256": "f40fe74f4a609f0f4020533ad36b85fc5e69f525d55feaf9f1916d697fa8c4fe"
+    },
+    {
+      "path": "packages/dispatch-hub/AGENTS.md",
+      "sha256": "10c4f40588da07be0281d3d6fb61ff0faf671f317a0fbde08a1767169b8bd54d"
+    },
+    {
+      "path": "packages/dispatch-hub/CHANGELOG.en.md",
+      "sha256": "9412c06c5fdc82f72ba6c6be7e4392360dc70fbb131a747c36b63a19a77894d8"
+    },
+    {
+      "path": "packages/dispatch-hub/CHANGELOG.md",
+      "sha256": "ec247dfd86cef5b591dc7fe0500115f70617b3cf01032bd51b2eb01e2aa0d6e0"
+    },
+    {
+      "path": "packages/dispatch-hub/LICENSE",
+      "sha256": "17464b59ec100e8ff41e7a327f012761df11b73303c31b4f56ef63cddbbcba4f"
+    },
+    {
+      "path": "packages/dispatch-hub/Makefile",
+      "sha256": "4e9a54b21cc96fdae0206b21611569adf91ef6c2743546d31763dc6a6fc34ad9"
+    },
+    {
+      "path": "packages/dispatch-hub/README.en.md",
+      "sha256": "020ce91c46ec782b85f423124083f1d2bd5bacfc7a8ed1fe2bea84c3113f221a"
+    },
+    {
+      "path": "packages/dispatch-hub/README.md",
+      "sha256": "c31150282264d18f92062c6545e73353725ac4ad4ffa58e569fa2cbead818693"
+    },
+    {
+      "path": "packages/dispatch-hub/VERSION",
+      "sha256": "59854984853104df5c353e2f681a15fc7924742f9a2e468c29af248dce45ce03"
+    },
+    {
+      "path": "packages/dispatch-hub/a2a-server.js",
+      "sha256": "bfb5eba6a8473e6bd8ef0d0e95efb4f52c51eb16f566c4dc1b4ddba9d409fd76"
+    },
+    {
+      "path": "packages/dispatch-hub/a2a-tool.js",
+      "sha256": "cb24ca64a34d0c94df1481e2a10d36a0f51f82216c81a67eadfac5774de28288"
+    },
+    {
+      "path": "packages/dispatch-hub/a2a.js",
+      "sha256": "c873fa87fa4313a1de4c5fe352de321eed392ed3e617ed0751ea394081495e8d"
+    },
+    {
+      "path": "packages/dispatch-hub/approvals-host.js",
+      "sha256": "17a44ed8c9a8b844107e00da46409b15d7ff2ec2d0660ae6838af2997d472bd7"
+    },
+    {
+      "path": "packages/dispatch-hub/client.js",
+      "sha256": "4f9ef90ef1ee8ca5e34f8ab004d410049d39bdb40293f1b1020bc87b9bd42a1d"
+    },
+    {
+      "path": "packages/dispatch-hub/cordis.patch.yml",
+      "sha256": "ea2cc0bfc6d0ccc66f286b2046a0336902b4f18cf96cb968ebd89654a4c3b76a"
+    },
+    {
+      "path": "packages/dispatch-hub/docs/dsh-plugins-dsh-t5-report.md",
+      "sha256": "c9bc7501c1ba111b4a962029b750dd15e824146833b0c1c322ed4e5dfe672b72"
+    },
+    {
+      "path": "packages/dispatch-hub/docs/dsh-tools-dsh-t4-handoff-receipt.md",
+      "sha256": "349ea0fa45a79abdb567b75eb7632c3342f581a2f4827c8b8e2f5fb0b83f8e90"
+    },
+    {
+      "path": "packages/dispatch-hub/examples/ARCHIVE-shim-contract.md",
+      "sha256": "9b332567ae3c78e116325c6a53c80b2a493cad8c08e8801841542d70bd8fa603"
+    },
+    {
+      "path": "packages/dispatch-hub/examples/usage.mjs",
+      "sha256": "669e5833c39a300f2f59b0b18a48f3bf7bd3fe2b0ccea113ae29d6e58b281af9"
+    },
+    {
+      "path": "packages/dispatch-hub/helpers.mjs",
+      "sha256": "17eaf5dea77386a100f837e9ada226bd36737881b011e93a0dd00ba5724d382a"
+    },
+    {
+      "path": "packages/dispatch-hub/icon.svg",
+      "sha256": "eca8feab9e64dc85920bdd9181c44678ebdafc892ea21e9b54623bb6f12c2e7b"
+    },
+    {
+      "path": "packages/dispatch-hub/index.js",
+      "sha256": "115209bf0b195fbc65e3045e2ac058f6a695a9e5128c63119d1af68761fb942d"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/a2a-card.js",
+      "sha256": "bc137ce9ab8c4b72643031feb5b1a62c9fb8b7a5009f5ea8c3b4d8f8911981b2"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/a2a-context.js",
+      "sha256": "ec39837f53b48e69cad65f288c1b32fa52521967c09084559d3acdd384878813"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/a2a-mount.js",
+      "sha256": "6055ac240b2ac22b84ecd36eef16c2fa0d0984d6f7b52721c1040301bc889049"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/a2a-poll.js",
+      "sha256": "45e5c515ada1e5a7f536fa656c6b05a82c1afeb890d6049fc75a5039ec859dcd"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/a2a-records.js",
+      "sha256": "63b9ed5d18fc4cd18d10c00fd6e767c9d27d5f4bb6c10c799084e0a5e74d4a5d"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/a2a-session.js",
+      "sha256": "b7ec6fc958ed34b490fef3129cb04fb33c88e695a0b915a9069004e8d665ae26"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/apply-config.js",
+      "sha256": "bb6499d08e25a4d85004785337cbadcb7509b7d5176fa9aa9c527d6ca8b1aef1"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/approval/bridge.js",
+      "sha256": "c768d99ca14a040049a0c6cdaaff2a54a216c8c86d380ec4ddcbec20a920d9ef"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/approval/config.js",
+      "sha256": "89b59113b7f2e5029d08f0f0062a52b99c4f7dd04ef73ec0c4d6b1bbfd3b4564"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/approval/mount.js",
+      "sha256": "ba3e25ba88da211d0f8db4c415d711206b9e6f006d630572456fccdc1adcc0a8"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/approval/pending.js",
+      "sha256": "39d817b8cd18322906c4a9a2c1f8a5b8e8d44df8dfb93ef7acba87fb9ba9d641"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/approval/registry.js",
+      "sha256": "08109298f4668bc3b2051fcab9ddfa72664932710eed082370f522bdd6a3187e"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/compare.js",
+      "sha256": "e3ad3fa86caa2010c8eecf99a5a7c8407efd4eb88f338eedccc2924defe8b933"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/event-push.js",
+      "sha256": "eabea1399903cb39ee3860387fa0c1283c39f6676fc97f0ccaeea75cb50b5911"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/routes.js",
+      "sha256": "ad117469b47e44ec69ee6710021cb93974498f908684918eb4e14386461c9615"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/rpc.js",
+      "sha256": "e283f98cdca7e78e44361b49f95d1abbba1290df9d42793d0355d0e996fe06e1"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/session-ops.js",
+      "sha256": "f40d81087d14071c4bc23795ce0974e884023f3ee8e595872dd4af545bf7bb03"
+    },
+    {
+      "path": "packages/dispatch-hub/lib/status.js",
+      "sha256": "46db5aaec634ad32f44d2a4f2d467562071f7d1becbb4aaa14688c7036bdbc68"
+    },
+    {
+      "path": "packages/dispatch-hub/locale/en.json",
+      "sha256": "a81f56470d7ed171201437dee8924ce24cda21a7f16958bf8a661cbff05d5bee"
+    },
+    {
+      "path": "packages/dispatch-hub/locale/zh.json",
+      "sha256": "aa9be48aab6ac007512b845283de365b8497ebdc36f9997790543d3207e6f1d9"
+    },
+    {
+      "path": "packages/dispatch-hub/package.json",
+      "sha256": "d9926309f3c4c6501208d8d6beffe2186043c627cf9b099993d351577173de44"
+    },
+    {
+      "path": "packages/dispatch-hub/packcheck.mjs",
+      "sha256": "1864c7ef18ce3107a5df42e04a187f945bad1bda629c19e59bcf274c7f10e417"
+    },
+    {
+      "path": "packages/dispatch-hub/platform/index.js",
+      "sha256": "104bfb7303fecb2dd39d7dbe4de1cc7ec31f06d9ba54f7d1b1c1d5333668677b"
+    },
+    {
+      "path": "packages/dispatch-hub/platform/registry.js",
+      "sha256": "1768e320b9e64917cb9eb436b998a5ea7c269eb4c82c4dd8e11f5dbd098f8e5a"
+    },
+    {
+      "path": "packages/dispatch-hub/platform/systemd.js",
+      "sha256": "39732329d6946fa20fe74aefe43329ecd8fe98dac5f3549edfcf6335b0228b22"
+    },
+    {
+      "path": "packages/dispatch-hub/platform/windows.js",
+      "sha256": "5e26f17b03242478572ee0fd7e513488bf039b8c06705298405f9a8f650275c3"
+    },
+    {
+      "path": "packages/dispatch-hub/security-gates.js",
+      "sha256": "6ff6a1e952df3abe70eed1e8bd189b96775fbed5828b4a92b3b6ee35eec08014"
+    },
+    {
+      "path": "packages/dispatch-hub/smoke-import.mjs",
+      "sha256": "5239a18733c0d1ae72a3648f397b514543f2aed51b1070c24c088232012f8f06"
+    },
+    {
+      "path": "packages/dispatch-hub/test/a2a-listen.test.mjs",
+      "sha256": "f768fd825449944fb4ead85b73608fbe5314a797300c73e029b94fb7db538633"
+    },
+    {
+      "path": "packages/dispatch-hub/test/a2a.test.mjs",
+      "sha256": "7d05ac0f0daf14e9b37b7cde461e99a2791d0e9238f5354c6b1c1bdc75a6fc57"
+    },
+    {
+      "path": "packages/dispatch-hub/test/approval-bridge.test.js",
+      "sha256": "4047dabb31fbd4ecfb01bc23d4073962b9c38620b4d87ce624acd4b2f071c942"
+    },
+    {
+      "path": "packages/dispatch-hub/test/approval-config.test.js",
+      "sha256": "9219ed8f50495b4f833ead158ad9342975914a9c8dcbdc2d7a803a9f249e1bd7"
+    },
+    {
+      "path": "packages/dispatch-hub/test/approval-mount.test.js",
+      "sha256": "8a1c44a806a7e226b71a3b0cfb097cedb6ff9ee253e4a705b02e4185b24176eb"
+    },
+    {
+      "path": "packages/dispatch-hub/test/approval-pending.test.js",
+      "sha256": "7cbdc257f3982ddbd4860c3f28fa9b85da7988b8feffdea7d23a88f17e7b23a6"
+    },
+    {
+      "path": "packages/dispatch-hub/test/approval-server.test.js",
+      "sha256": "f585dca85955ee07c80e62aea155f7c2387e72ef0e5bda2ee7ed9340e282e568"
+    },
+    {
+      "path": "packages/dispatch-hub/test/approval-wiring.test.mjs",
+      "sha256": "7ca6e8bd53a7568cf239c069bba5fff5b435358d250e029e4eff06744d0e50bd"
+    },
+    {
+      "path": "packages/dispatch-hub/test/approvals-host.test.mjs",
+      "sha256": "156761ad3b02c1fd052fc362a2696bfc88fd93b6e8f86cde42f962f30d956c82"
+    },
+    {
+      "path": "packages/dispatch-hub/test/cancel-endpoint.test.mjs",
+      "sha256": "1ecf1c1361914024bab3c5aa051367b84afe9f1c760e12cc81d55b84ec815641"
+    },
+    {
+      "path": "packages/dispatch-hub/test/event-push.test.js",
+      "sha256": "045ffb1f46210200ec0af1296fa76331248d97fbca4b34c3a4eeb2f3a76bd985"
+    },
+    {
+      "path": "packages/dispatch-hub/test/identity.test.mjs",
+      "sha256": "773fe01969e554fa015e44d8426d8fe867346cc30a6f86c3412549dd1657603e"
+    },
+    {
+      "path": "packages/dispatch-hub/test/platform.test.mjs",
+      "sha256": "5dd2eb3524b5d35d36015ef521ada78cf8c8d781c375a61006fe770f6a17b375"
+    },
+    {
+      "path": "packages/dispatch-hub/test/registry.test.mjs",
+      "sha256": "815bdad5ceeb7d34d24f7296b3101f6c63de0957535a84f0639d67fa310a1960"
+    },
+    {
+      "path": "packages/dispatch-hub/test/security.test.mjs",
+      "sha256": "cf38ae786fa2168b998a5bcc3159cc1ace5bc6332f07bacfb7381dbb449c7891"
+    },
+    {
+      "path": "packages/dispatch-hub/test/transport.test.mjs",
+      "sha256": "c0ce3ca43d7244d1043df0d9a6c13cec0148a4aa8781d1efff5e3514a9c1a6f3"
+    },
+    {
+      "path": "README.md",
+      "sha256": "69522aaec79ae42ecf6e8e49e714fc2acf28bf5dfdf48a68d912e94348481499"
+    },
+    {
+      "path": "AGENTS.md",
+      "sha256": "a3fb8a268500a6f8b5192742670b10f335f4d730e4579f6e4ee3fd5014b96a93"
+    },
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "bd1a403bc30dacd66dac5e534b677fcc5aede63be97de2edd5c882d1f1ec4b8c"
+    }
+  ],
+  "removed": [
+    "packages/approval-rt"
+  ],
+  "commands": {
+    "selftest": {
+      "command": "node --test packages/dispatch-hub/test/",
+      "cwd": ".",
+      "exit_code": 0,
+      "summary": "tests 114, pass 114, fail 0, duration_ms 10169"
+    },
+    "make_test": {
+      "command": "make test",
+      "cwd": "packages/dispatch-hub",
+      "exit_code": 0,
+      "summary": "tests 114, pass 114, fail 0"
+    },
+    "packcheck": {
+      "command": "npm_config_cache=/tmp/npm-cache node packcheck.mjs",
+      "cwd": "packages/dispatch-hub",
+      "exit_code": 0,
+      "summary": "packcheck OK —— 包内 40 个文件，platform/ 4 个",
+      "note": "本沙箱 ~/.npm 只读，需给 npm 可写缓存；默认 npm pack 因 EROFS 失败属环境限制，不是包内容问题"
+    },
+    "smoke_import": {
+      "command": "node smoke-import.mjs",
+      "cwd": "packages/dispatch-hub",
+      "exit_code": 0,
+      "summary": "PASS 转发导出的符号在本地都有真绑定"
+    },
+    "generalization_grep": {
+      "command": "grep -rn 'zgk\\|/mnt/data\\|/home/\\|192\\.168\\.\\|commandcode\\|deepseek-v4' --include='*.js' --include='*.mjs' --include='*.yml' --include='*.json' packages/*/lib packages/*/presets packages/*/index.js packages/*/cordis.patch.yml 2>/dev/null",
+      "cwd": ".",
+      "exit_code": 1,
+      "summary": "0 命中（grep exit=1 表示无匹配）"
+    },
+    "old_name_grep": {
+      "command": "grep -rn 'dsh-web-submit\\|web-submit' --include='*.js' --include='*.mjs' --include='*.yml' --include='*.json' packages/dispatch-hub | grep -v node_modules | grep -v '/CHANGELOG' | grep -v '/README'",
+      "cwd": ".",
+      "exit_code": 1,
+      "summary": "0 命中（代码/测试/配置；旧名仅保留在 README/CHANGELOG 迁移说明与包内 docs/ 历史报告）"
+    }
+  },
+  "mutations": [
+    {
+      "id": "m1-notify-bearer-header",
+      "what": "去掉 notify 的 Authorization Bearer 头（bridge.js createNotifier）",
+      "expect": "带 token：桩收到的 Authorization 恰好是 Bearer <token> 失败（通知不再携带 Bearer）",
+      "observed": "红：✖ 带 token：桩收到的 Authorization 恰好是 Bearer <token> (29.679519ms); ✖ failing tests:; ✖ 带 token：桩收到的 Authorization 恰好是 Bearer <token> (29.679519ms)",
+      "red": true,
+      "green": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "restored_sha256": "c768d99ca14a040049a0c6cdaaff2a54a216c8c86d380ec4ddcbec20a920d9ef",
+      "sha256_match": true
+    },
+    {
+      "id": "m2-approval-drop-session-attribution",
+      "what": "approvals 忽略 sessionId 归属（pending.js open）",
+      "expect": "pending/retained 的 sessionId 归属断言失败",
+      "observed": "红：✖ onPending 回调拿到 R1 快照 (11.657597ms); ✖ describeRequest 覆盖 R1 的六个字段 (1.64112ms); ✖ attrib：批准收尾后 sessionId / callId 与 pending 时完全一致 (1.534803ms); ✖ attrib：超时收尾同样带 sessionId / callId，超时路径不许漏 (20.085476ms); ✖ stats() 展开带出 retained 明细，且老字段逐字不变 (1.961504ms); ✖ attrib：retained 里 sessionId / callId 与同一 id 的 pending 快照一致 (0.524666ms)",
+      "red": true,
+      "green": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "restored_sha256": "39d817b8cd18322906c4a9a2c1f8a5b8e8d44df8dfb93ef7acba87fb9ba9d641",
+      "sha256_match": true
+    },
+    {
+      "id": "m3-event-payload-missing-session-id",
+      "what": "事件外推 payload 缺 sessionId（event-push.js buildPayload）",
+      "expect": "事件外推 payload 字段断言失败（sessionId 变空）",
+      "observed": "红：✖ ①+② payload 字段齐、Bearer 头正确、重复键不重发 (75.618326ms); ✖ failing tests:; ✖ ①+② payload 字段齐、Bearer 头正确、重复键不重发 (75.618326ms)",
+      "red": true,
+      "green": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "restored_sha256": "eabea1399903cb39ee3860387fa0c1283c39f6676fc97f0ccaeea75cb50b5911",
+      "sha256_match": true
+    },
+    {
+      "id": "m4-plugin-name-back-to-dsh-web-submit",
+      "what": "plugin 名写回 dsh-web-submit（index.js name）",
+      "expect": "身份字面量测试失败（/x/headless/health plugin 不再是 dsh-dispatch-hub）",
+      "observed": "红：✖ ① /x/headless/health 的 plugin 是 dsh-dispatch-hub (36.59697ms); ✖ failing tests:; ✖ ① /x/headless/health 的 plugin 是 dsh-dispatch-hub (36.59697ms)",
+      "red": true,
+      "green": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "restored_sha256": "115209bf0b195fbc65e3045e2ac058f6a695a9e5128c63119d1af68761fb942d",
+      "sha256_match": true
+    },
+    {
+      "id": "m5-event-queue-unbounded",
+      "what": "事件外推队列取消容量上限（event-push.js enqueue）",
+      "expect": "队列有界断言失败（queued 超过上限且 dropped 不再增长）",
+      "observed": "红：✖ ③ 队列有界：满了丢最旧并记摘要日志 (1.717013ms); ✖ failing tests:; ✖ ③ 队列有界：满了丢最旧并记摘要日志 (1.717013ms)",
+      "red": true,
+      "green": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "restored_sha256": "eabea1399903cb39ee3860387fa0c1283c39f6676fc97f0ccaeea75cb50b5911",
+      "sha256_match": true
+    },
+    {
+      "id": "m6-event-failure-no-retry",
+      "what": "事件外推失败后不再退避重试（event-push.js pump）",
+      "expect": "失败重试测试失败（等待 sent===1 超时，队列不补发）",
+      "observed": "红：✖ ③ 失败进队列并按退避重试，恢复后自动补发 (3006.268267ms); ✖ failing tests:; ✖ ③ 失败进队列并按退避重试，恢复后自动补发 (3006.268267ms)",
+      "red": true,
+      "green": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "restored_sha256": "eabea1399903cb39ee3860387fa0c1283c39f6676fc97f0ccaeea75cb50b5911",
+      "sha256_match": true
+    }
+  ],
+  "self_check": [
+    "身份字面量与落盘都实测而非 grep：真起假宿主 HTTP 请求拿到 /x/headless/health plugin=dsh-dispatch-hub；临时 $DSH_HOME 真写/真读 dispatch-hub-instances；凭据走真 /connect 302 Set-Cookie 落盘到 storages/dsh-dispatch-hub/cookie（storages 下只有新目录）。",
+    "审批合并走真独立监听 + 真 HTTP：GET /approvals 看到 pending（id/sessionId/callId/toolName），POST /approvals/decide allowed-once 生效且 waterfall 拿到 allowed-once，retained 带 decidedBy=master，再回填 409 approval-settled；timeout 判拒、notify Bearer、失败不阻塞由迁移的 node:test 用例覆盖；监听没开（a2aListenPort=0）或 enabled=false 时 apply 不注册 approval/request 监听器。",
+    "事件外推用真 HTTP server 捕获 POST：校验 event/sessionId/contextId/seq(整数)/at(ISO)/data 与 Authorization: Bearer；重复 sessionId:seq:event 只发一次；失败经指数退避重试并在恢复后补发；maxQueue=2 时 queued 始终<=2、dropped>=3 且日志含 dropped oldest；enabled=false/缺 token 一条不发且只 warn 一次不泄露 token；未知事件不崩。队列不持久化（重启可丢）是需求写明的边界，未假装覆盖。",
+    "最易自欺的两处如实记录：① 生产 dsh 宿主是否真触发 session/event 与 /internal/event 的桥侧端到端未验证（属部署/e2e leftovers，未动 ~/.dsh/profiles、未重启 dsh-web）；② packcheck 依赖 npm pack，必须给 npm 可写缓存（/tmp）才能在沙箱里跑，默认命令报 EROFS 是环境限制，已用可写缓存复跑通过。",
+    "6 条变异逐条真注真跑全量 114 用例，red（exit=1、点名失败用例）→ 还原原文件（sha256 与注入前一致）→ green（exit=0）；未修改任何测试期望凑绿，m5/m6 分别钉队列上限与退避重试。",
+    "通用化 grep 在 packages/*/lib、presets、index.js、cordis.patch.yml 命中 0；dispatch-hub 代码/测试/配置里 dsh-web-submit/web-submit 命中 0（仅 README/CHANGELOG 迁移说明与包内 docs/ 旧历史报告保留旧名，后者是 gitignored 历史文档非代码配置）。"
+  ]
+}
