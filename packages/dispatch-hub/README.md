@@ -209,6 +209,32 @@ curl -s http://127.0.0.1:3080/x/headless/health
 # {"ok":true,"plugin":"dsh-dispatch-hub","routePrefix":"/x","port":3080,"credential":"session-cookie"}
 ```
 
+## profile 迁移脚本（`migrate-profile.mjs`）
+
+从旧 `dsh-web-submit` + `dsh-approval-rt` 形态迁到 `dsh-dispatch-hub`：改 profile 的
+`package.json`（`dependencies` 与 `dsh.profile.bundles`）与 `cordis.patch.yml`
+（`- id: dsh-web-submit` 改名 ＋ `approval:` / `eventPush:` 合并；旧 `dsh-approval-rt` 块删除）。
+**只改这些 profile 文件**：不动 `node_modules/`、`.plugin-manager/`，不调 `pnpm`，不重启宿主。
+默认 `--dry-run`（不写任何文件），加 `--apply` 才落盘。
+```bash
+# 1) 先看计划（不写任何文件）
+node packages/dispatch-hub/scripts/migrate-profile.mjs --profile "$DSH_HOME/profiles/web" --dry-run
+
+# 2) 确认后落盘（事件外推 token 放文件里最省事；不给 token → eventPush.enabled:false + warning）
+node packages/dispatch-hub/scripts/migrate-profile.mjs --profile "$DSH_HOME/profiles/web" --apply \
+  --event-token-file <token 文件> --event-url http://127.0.0.1:9902/internal/event
+```
+- `--apply` 写盘前先把三份文件各备一份在同目录：`package.json.bak-dispatch-hub-<yyyyMMddTHHmmss>`、
+  `cordis.patch.yml.bak-dispatch-hub-<…>`、`pnpm-lock.yaml.bak-dispatch-hub-<…>`（文件存在才备；同名已存在自动追加 `-1`、`-2`）。
+- 幂等：对已迁移的 profile 再跑一次 → `changed:[]`、文件字节不变、不新增备份。
+- `--hub-ref <ref>` / `--hub-version <x.y.z>` 覆盖写进 `dependencies` 的 ref（默认
+  `github:ccwssy/dsh-plugins#dsh-dispatch-hub@1.0.0&path:/packages/dispatch-hub`）。
+- `--json` 时 stdout 只有一行 `{ok, changed, warnings, backupDir, error}`；token 不出现在输出与 warnings 里。
+- 退出码：0 成功；1 为 usage 或文件非法（如 profile 缺 `package.json`）。
+- **脚本不替你装依赖、也不重启宿主**：跑完自己在该 profile 里 `pnpm install`，再重启面板（`dsh web` / 桌面壳）才生效。
+- 若 profile 缺 `cordis.patch.yml`：仍迁移 `package.json`，并在 `warnings` 记一笔。
+- 若 `cordis.patch.yml` 里找不到 `dsh-web-submit`/`dsh-dispatch-hub` 条目：跳过配置合并并在 `warnings` 注记。
+
 ## 实际使用(端到端)
 
 按「是否需要盯进度」分三种用法。示例统一用 `BASE=http://127.0.0.1:3080`。

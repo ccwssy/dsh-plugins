@@ -1,3 +1,15 @@
+## Unreleased
+
+### 新增 · profile 迁移脚本（`dsh-web-submit` + `dsh-approval-rt` → `dsh-dispatch-hub`）
+
+- `scripts/migrate-profile.mjs`：幂等的 profile 迁移工具。文本级改 `cordis.patch.yml`（保留注释与结构）并改 `package.json`：
+  `- id: dsh-web-submit` 改名 `dsh-dispatch-hub` 并合并 `approval:` / `eventPush:` 配置；删 `- insert:` 下的 `dsh-approval-rt` 条目
+  （删空则整块删）；删独立的 `- id: dsh-approval-rt` 配置块；`dependencies` 换 `dsh-dispatch-hub` ref；`dsh.profile.bundles` 换新名且不重复。
+- 默认 `--dry-run`（不写任何文件）；`--apply` 写前在同目录备 `.bak-dispatch-hub-<yyyyMMddTHHmmss>`（`package.json` / `cordis.patch.yml` / `pnpm-lock.yaml`，存在才备，同名追加序号）。
+- 幂等：已迁移的 profile 再跑一次 → `changed:[]`、文件字节不变。缺 token（`--event-token` / `--event-token-file` 与既有配置都没有）→ `eventPush.enabled:false` + warning；
+  输出与 warnings 不打印 token 明文。退出码 0/1；`--json` 时 stdout 单行 `{ok, changed, warnings, backupDir, error}`。
+- 新增 `test/migrate-profile.test.mjs`（web 形态 / desktop 形态两类 fixture）；README 新增「profile 迁移脚本」小节；`files` 增列 `scripts`。
+
 ## 1.0.0
 
 **合并改名（breaking）：原 `dsh-web-submit` 0.9.7 + `dsh-approval-rt` 0.3.4 合并为 `dsh-dispatch-hub` 1.0.0。**

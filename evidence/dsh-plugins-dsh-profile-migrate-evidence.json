@@ -1,0 +1,134 @@
+{
+  "task": "dsh-plugins-dsh-profile-migrate",
+  "author": "小鱼2",
+  "package": "dsh-dispatch-hub",
+  "version": "1.0.0",
+  "files": [
+    {
+      "path": "packages/dispatch-hub/scripts/migrate-profile.mjs",
+      "sha256": "bd840aacafafa61a40e8d1e9f959d83bcbce08b1ce6cf1f838fb3aa0805df0ca"
+    },
+    {
+      "path": "packages/dispatch-hub/test/migrate-profile.test.mjs",
+      "sha256": "1b4b0b435b008cf1b6fb25ae517d5caf022036635b0b3473a870a1e071dec6f5"
+    },
+    {
+      "path": "packages/dispatch-hub/README.md",
+      "sha256": "fc29803a47bc53b4d0901afae1fb0cab77b7487f210b0ca2b3dbd6291b36a5d0"
+    },
+    {
+      "path": "packages/dispatch-hub/CHANGELOG.md",
+      "sha256": "058548f7288df3fdba290ceb1d43898a8fc8d655578a65f02f7b2fb880a605c1"
+    },
+    {
+      "path": "packages/dispatch-hub/package.json",
+      "sha256": "e4694aa7b87f058a243b646e6286b5043a9512ddc584967a1d3df9058447b8c0"
+    }
+  ],
+  "commands": {
+    "selftest": {
+      "cmd": "node --test packages/dispatch-hub/test/",
+      "cwd": ".",
+      "exit_code": 1,
+      "summary": "tests 122 / pass 121 / fail 1 —— 唯一 fail 是既有的 packages/dispatch-hub/test/registry.test.mjs",
+      "note": "registry 的期望是 POSIX 分隔符（/data/.dsh/...），Windows 上 path.join 产出反斜杠，所以它在改动前基线就红（基线 113 pass / 1 fail）。本单按施工书 §6 未改既有断言，记进 leftovers。新测试 migrate-profile.test.mjs 单独跑 exit 0（8/8）。"
+    },
+    "selftest_new": {
+      "cmd": "node --test packages/dispatch-hub/test/migrate-profile.test.mjs",
+      "cwd": ".",
+      "exit_code": 0,
+      "summary": "tests 8 / pass 8 / fail 0"
+    },
+    "selftest_before_change": {
+      "cmd": "node --test packages/dispatch-hub/test/",
+      "cwd": ".",
+      "exit_code": 1,
+      "summary": "改动前基线：tests 114 / pass 113 / fail 1（既有 registry.test.mjs）"
+    },
+    "packcheck": {
+      "cmd": "node packcheck.mjs",
+      "cwd": "packages/dispatch-hub",
+      "exit_code": 1,
+      "summary": "packcheck FAIL: npm pack 执行失败：spawnSync npm ENOENT（本机 PATH 上只有 npm.ps1/npm.cmd，没有 npm.exe）",
+      "note": "改用 & I:\\dsh_ops\\node\\node\\npm.cmd pack --dry-run --json 直接验证：输出 files.path 含 scripts/migrate-profile.mjs（files 已增列 scripts）。"
+    },
+    "generalization_grep": {
+      "cmd": "tools.grep pattern 'zgk|/mnt/data|/home/|192\\.168\\.|commandcode|deepseek-v4' over packages/*/{lib,presets,index.js,cordis.patch.yml}",
+      "cwd": ".",
+      "exit_code": 0,
+      "summary": "lib 0 / presets 0 / index.js 0 / cordis.patch.yml 0 命中"
+    }
+  },
+  "mutations": [
+    {
+      "id": "m1-bundles-forget-replace",
+      "what": "bundles 分支忘把 dsh-web-submit 换成 dsh-dispatch-hub（migratePackageJson 的 bundle 循环）",
+      "expect": "②/⑥ 的 bundles 断言失败",
+      "observed": "红：✖ ② --apply… ; ✖ ⑥ 缺 cordis.patch.yml…（全量 fail 3，含既有 registry）；还原后全量 121 pass / 1 fail（基线）；新测试文件单跑 exit 1",
+      "red": true,
+      "green": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "restored_sha256": "bd840aacafafa61a40e8d1e9f959d83bcbce08b1ce6cf1f838fb3aa0805df0ca",
+      "sha256_match": true
+    },
+    {
+      "id": "m2-dry-run-also-writes",
+      "what": "--dry-run 也写盘（run() 去掉 opts.mode === 'apply' 的前置条件）",
+      "expect": "① 失败：dry-run 后文件内容/mtime 变，还多出备份与 pnpm-lock",
+      "observed": "红：✖ ① --dry-run…（全量 fail 2）；还原后全量 121 pass / 1 fail；新测试文件单跑 exit 1",
+      "red": true,
+      "green": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "restored_sha256": "bd840aacafafa61a40e8d1e9f959d83bcbce08b1ce6cf1f838fb3aa0805df0ca",
+      "sha256_match": true
+    },
+    {
+      "id": "m3-idempotent-check-inverted",
+      "what": "幂等比对写反：upsertSubBlock 的等值判断改为恒真（已迁移再跑仍报 changed）",
+      "expect": "③ 失败：changed 非空",
+      "observed": "红：✖ ③ 幂等…（全量 fail 2）；还原后全量 121 pass / 1 fail；新测试文件单跑 exit 1",
+      "red": true,
+      "green": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "restored_sha256": "bd840aacafafa61a40e8d1e9f959d83bcbce08b1ce6cf1f838fb3aa0805df0ca",
+      "sha256_match": true
+    },
+    {
+      "id": "m4-token-leaks-to-stdout",
+      "what": "token 拼进 changed 条目（commit.push(\"cordis.patch.yml:config.eventPush:\" + token)）",
+      "expect": "②/④ 的 stdout 不含 token 断言失败",
+      "observed": "红：✖ ② --apply… ; ✖ ④ token…（全量 fail 3）；还原后全量 121 pass / 1 fail；新测试文件单跑 exit 1",
+      "red": true,
+      "green": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "restored_sha256": "bd840aacafafa61a40e8d1e9f959d83bcbce08b1ce6cf1f838fb3aa0805df0ca",
+      "sha256_match": true
+    },
+    {
+      "id": "m5-empty-insert-block-kept",
+      "what": "提前 return 跳过删空 insert 清理（留下光秃 `- insert:` 顶层行，坏 YAML）",
+      "expect": "② 的 not /^- insert:/m 与 dangling 断言失败",
+      "observed": "红：✖ ② --apply… ; ✖ ④ token…（全量 fail 3）；还原后全量 121 pass / 1 fail；新测试文件单跑 exit 1",
+      "red": true,
+      "green": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "restored_sha256": "bd840aacafafa61a40e8d1e9f959d83bcbce08b1ce6cf1f838fb3aa0805df0ca",
+      "sha256_match": true
+    }
+  ],
+  "self_check": [
+    "E3 五条全部落地在 test/migrate-profile.test.mjs（8 个 node:test 用例，fixture 都写进 mkdtemp 的真临时目录，子进程真起 CLI，不 mock fs）：① dry-run 输出 changed 非空但 snapshot（内容+mtime）逐字节不变、无备份；② apply 后 JSON 断言 deps/bundles 顺序 + YAML 文本断言（- id: dsh-dispatch-hub、approval:/eventPush: 的给定值、非注释行不再含旧名、无 - insert:、a2aPeers/a2aListenPort 原样）+ 三份 .bak 与原文逐字节相等；③ 幂等 changed:[] 且字节/文件清单不变；④ --event-token-file 读文件、缺 token 与只给 url 都 enabled:false + warning、stdout 无 token 明文；⑤ 无 package.json → 退出 1 且目录仍空。另补 ⑤b usage、⑥ 缺 cordis.patch.yml、⑦ --hub-version/--hub-ref 覆盖。",
+    "backup 命名实测：<原文件名>.bak-dispatch-hub-<yyyyMMddTHHmmss>（本地时间）；备份内容与迁移前原文 readFileSync 比较相等；同名已存在走 -1/-2 递增（backupName 循环）。",
+    "幂等以字节为准：对已迁移结果再跑 --apply（同一组 args）→ JSON changed 为空、snapshot（文本+mtime）与文件清单不变；实现手段是 upsertSubBlock 只在 parseScalar 与目标值不等时才改写那一行、其余保持原引号风格，migrateCordis 无改动时原样返回 source。",
+    "不打印 token：--event-token/--event-token-file 的值只写进 cordis.patch.yml 的 eventPush.token；changed/warnings/人类摘要里只说「未提供 token」不写值；测试在 ②④ 里断言 res.stdout 不含 token 明文；变异 m4 证明该断言会真红。",
+    "真实 profile 只读不动：I:\\dsh-data\\.dsh\\profiles\\desktop（主控已手工迁移后的形态）与 profiles/web（旧态）都只读过、未 --apply；测试只在 mkdtemp 目录里跑。",
+    "既有失败如实记录：全量 node --test packages/dispatch-hub/test/ 在 Windows 上是 121 pass / 1 fail（registry.test.mjs 的 POSIX 路径断言），改动前基线 113 pass / 1 fail —— 与本单无关，未改既有断言，进 leftovers。",
+    "packcheck 因 PATH 无 npm.exe 而 ENOENT，改用 npm.cmd pack --dry-run --json 确认 scripts/migrate-profile.mjs 在打包清单里（files 增列 scripts）。",
+    "通用化 grep（lib/presets/index.js/cordis.patch.yml）0 命中；测试 fixture 里的内网地址/厂商名已换成 peer-host.example / demo-provider / demo/model 占位。"
+  ]
+}
