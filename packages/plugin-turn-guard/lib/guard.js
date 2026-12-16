@@ -213,6 +213,11 @@ export function readAssistantRecord(event, patterns = {}) {
         step: data.step,
         hasToolCall: blocks.some((block) => block?.type === 'tool-call'),
         hasText: tail.trim() !== '',
+        // v0.4.0：只取「是否存在非空 reasoning 块」这一结构事实。内容一律不进
+        // 对外文本判定 —— reasoning 是内部独白（实测混多语言、自我对话、被截断
+        // 的工具意图），喂进 C3/C4 词表会制造大量误判。
+        hasReasoning: blocks.some((block) => block?.type === 'reasoning'
+            && typeof block.text === 'string' && block.text.trim() !== ''),
         finish: readFinishKind(data.stream),
         hasPromise: matches(promisePattern, tail),
         hasDoneClaim: matches(donePattern, tail),
@@ -288,7 +293,14 @@ export function decideResume(input) {
     if (record.turn !== input.turn) return { resume: false, why: 'stale-turn' };
     if (!RESUMABLE_FINISH_KINDS.includes(record.finish)) return { resume: false, why: `finish=${String(record.finish)}` };
     if (record.hasToolCall) return { resume: false, why: 'has-tool-call' };
-    if (!record.hasText) return { resume: false, why: 'empty-text' };
+    if (!record.hasText) {
+        // reasoning-only stop：末步只有非空 reasoning 块、既无对外文本也无 tool call，
+        // 是结构性空转。判据只看形状，与 reasoning 里写了什么无关：它既不能命中
+        // 承诺词、也不能命中完成词，否则内部独白会把结论带偏。
+        if (record.hasReasoning !== true) return { resume: false, why: 'empty-text' };
+        if (input.resumeCount >= input.maxResume) return { resume: false, why: 'max-resume-reached' };
+        return { resume: true, why: 'reasoning-only' };
+    }
     // v1.0.1 真值表：无 tool call 时，只有「有承诺且无完成宣告」才干预。
     if (!record.hasPromise) return { resume: false, why: 'no-promise' };
     // 否定 / 收尾客套：「我不会再去…」「Let me know if…」不是未兑现的承诺。
