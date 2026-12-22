@@ -1,0 +1,164 @@
+{
+  "task": "wt-plugcred-dsh-plugcred",
+  "author": "小鱼",
+  "package": "dsh-dispatch-hub",
+  "version": "1.0.0",
+  "files": [
+    {
+      "path": "packages/dispatch-hub/lib/rpc.js",
+      "sha256": "05a20a101226029880eb91ecaafaf6c9f7a01094509a5dcd33f714c92a08cc7e"
+    },
+    {
+      "path": "packages/dispatch-hub/index.js",
+      "sha256": "e7c5a5a956820ba17b1d1645ca3b4160a0f2dd3e104d9cb811d008d3cfa41770"
+    },
+    {
+      "path": "packages/dispatch-hub/test/credential-retry.test.mjs",
+      "sha256": "2aa862d3e97f897c8107a732e86ba5508bc1ab0e2623dd645d0ac7cca1630e7a"
+    }
+  ],
+  "commands": {
+    "selftest": {
+      "cmd": "cd packages/dispatch-hub && node --test test/",
+      "cwd": ".",
+      "exit_code": 0,
+      "summary": "tests 126 / pass 126 / fail 0 / duration_ms 1742.02"
+    },
+    "selftest_before_change": {
+      "cmd": "cd packages/dispatch-hub && node --test test/",
+      "cwd": ".",
+      "exit_code": 0,
+      "summary": "改动前基线（6f4f54a 工作区）：tests 122 / pass 122 / fail 0（当时 19 个测试文件、无 credential-retry.test.mjs / 无本次两项改动）"
+    },
+    "selftest_new": {
+      "cmd": "cd packages/dispatch-hub && node --test test/credential-retry.test.mjs",
+      "cwd": ".",
+      "exit_code": 0,
+      "summary": "tests 4 / pass 4 / fail 0"
+    },
+    "selftest_new_before_fix": {
+      "cmd": "cd packages/dispatch-hub && node --test test/credential-retry.test.mjs",
+      "cwd": ".",
+      "exit_code": 1,
+      "summary": "未落修复、把 3 条变异注回时：每条新测试按预期变红（见 mutations）"
+    }
+  },
+  "mutations": [
+    {
+      "id": "m1-cache-false",
+      "what": "lib/rpc.js credentialReady() 去掉「false 不缓存」那行（if (ready !== true) credentialExchange = void 0;）→ 恢复旧行为：swap 结果 false 被永久缓存",
+      "expect": "新测 ① 第一次 false 被缓存，第二次 credentialReady 返回 false，assert.equal(await client.credentialReady(), true) 断言红",
+      "observed": "红：✖ ① 启动令牌延迟就绪：首次 credentialReady 得 false 且不缓存，下一轮成功落盘 — AssertionError: 令牌就绪后再次调用必须重换并成功 / false !== true (/mnt/.../test/credential-retry.test.mjs:91)",
+      "red": true,
+      "green": true,
+      "restored": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "mutated_sha256": "8cad8d88c36afb1b183ad06f820c5a0d529ecdca9e5daf48b8c46b8c9429f6ae",
+      "restored_sha256": "05a20a101226029880eb91ecaafaf6c9f7a01094509a5dcd33f714c92a08cc7e",
+      "sha256_match": true
+    },
+    {
+      "id": "m2-warm-only-catch",
+      "what": "lib/rpc.js createCredentialWarmer 的 warm()：把成功判断改成「false 即返回」（if (stopped || ready === false) return;）→ 只有 throw(catch) 才重试，false 不重试",
+      "expect": "新测 ③ 第一次 credentialReady 返回 false 时不再排重试，scheduled.length 应为 1 得 0",
+      "observed": "红：✖ ③ 预热循环：false 会重试、成功后不再试（注入 timer） — AssertionError: 首次 false 必须排下一次重试 (/mnt/.../test/credential-retry.test.mjs:150)",
+      "red": true,
+      "green": true,
+      "restored": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "mutated_sha256": "2315838c71d7f115c965360c7d5e0ee526113b9d23904b80148a4e8c76e2d101",
+      "restored_sha256": "05a20a101226029880eb91ecaafaf6c9f7a01094509a5dcd33f714c92a08cc7e",
+      "sha256_match": true
+    },
+    {
+      "id": "m3-apply-clears-cookie",
+      "what": "index.js apply() 起始恢复无条件 clearCredentialFile()（import 加回 clearCredentialFile 并在 createCredentialState() 后调用）",
+      "expect": "新测 ④ 启动前写好的 cookie 文件被删，existsSync 断言红",
+      "observed": "红：✖ ④ apply() 启动不再清掉盘上已有的 cookie 文件 — AssertionError: apply() 不得删除启动前已存在的 cookie 文件 (/mnt/.../test/credential-retry.test.mjs:219)",
+      "red": true,
+      "green": true,
+      "restored": true,
+      "red_exit": 1,
+      "green_exit": 0,
+      "mutated_sha256": "f4015d0f7e061292b6206a3b59add957f173c8312de70a94347d5c29b31b1776",
+      "restored_sha256": "e7c5a5a956820ba17b1d1645ca3b4160a0f2dd3e104d9cb811d008d3cfa41770",
+      "sha256_match": true
+    }
+  ],
+  "checks": [
+    {
+      "id": "unit-tests",
+      "name": "cd packages/dispatch-hub && node --test test/ 全过：126 tests / 126 pass / 0 fail，exit 0（新增 credential-retry.test.mjs 4 条；既有 19 个测试文件无回归）",
+      "pass": true
+    },
+    {
+      "id": "fail-not-cached",
+      "name": "credentialReady() 对 false 与 throw 都不永久缓存，后续调用重新尝试；成功结果仍缓存（再次调用不重复换）",
+      "pass": true
+    },
+    {
+      "id": "warm-retry",
+      "name": "createCredentialWarmer：false 与 throw 都退避重试（2s 翻倍、封顶 30s、最多 8 次，总窗口 2+4+8+16+30*4=150s ≥ 60s）；成功后不再试；可注入 timer",
+      "pass": true
+    },
+    {
+      "id": "diagnostic-warn",
+      "name": "交换失败一行日志（no connection / no launch token / HTTP <status> / fetch failed / no session cookie），可选择注入 warn；同一原因 60s 节流",
+      "pass": true
+    },
+    {
+      "id": "keep-cookie-on-start",
+      "name": "apply() 起始不删除已有 cookie 文件；401 重换分支（apiFetch）才 clearCredentialFile()，新凭据 persistCredential 覆盖写（0600）",
+      "pass": true
+    },
+    {
+      "id": "contract-unchanged",
+      "name": "cookie 路径 $DSH_HOME/storages/dsh-dispatch-hub/cookie（0600）、/x/headless/health 字段、其它端点/模块不变；无新依赖、无 profile 改动",
+      "pass": true
+    },
+    {
+      "id": "authenticatedUrl-path",
+      "name": "connection.authenticatedUrl 存在时仍走旧路径，不调用 getLaunchToken（新测 ② 锁定）",
+      "pass": true
+    },
+    {
+      "id": "mutations",
+      "name": "变异 3 条（mutations_min 3）逐条真注真跑：每条 red exit 1 → 还原 sha256 与前一致 → green exit 0",
+      "pass": true
+    },
+    {
+      "id": "whitelist-git-status",
+      "name": "改动文件 ⊆ 白名单：packages/dispatch-hub/lib/rpc.js、packages/dispatch-hub/index.js、packages/dispatch-hub/test/credential-retry.test.mjs（另 ?? node_modules 为起点既存 symlink，非本单产生）",
+      "pass": true
+    },
+    {
+      "id": "no-commit",
+      "name": "未 commit/push/tag/checkout/restore/stash",
+      "pass": true
+    },
+    {
+      "id": "desktop-real-machine",
+      "name": "240 桌面版真机验证（cookie 文件出现、桥探活 200、uiMode 非 headless）：本单未部署，待主控真机验证",
+      "pass": false
+    }
+  ],
+  "self_check": [
+    "全量单测实跑：cd packages/dispatch-hub && node --test test/ → tests 126 / pass 126 / fail 0，exit 0；与改动前基线（122 pass）相比只多 4 条新测，19 个既有测试文件（含 transport/identity/cancel-endpoint/approval-wiring）全部绿、无回归。",
+    "新测（test/credential-retry.test.mjs，node:test，4 条）真跑 real HTTP /connect（302+Set-Cookie）、真临时 DSH_HOME、真文件权限断言（statSync mode & 0o777 === 0o600）、真 apply()（fake ctx + effect disposer）。不 mock fs；launch token 首次 undefined、第二次返回伪造 token（测试值，非真凭据）。",
+    "判据 B 三条变异：M1（缓存 false）→ 新测 ① 红 exit 1；M2（warm 只 catch，false 不重试）→ 新测 ③ 红 exit 1；M3（apply 恢复无条件清 cookie）→ 新测 ④ 红 exit 1；每条还原后 sha256 与变异前一致且新测回绿 exit 0。",
+    "契约未变：cookie 路径仍为 $DSH_HOME/storages/dsh-dispatch-hub/cookie、0600；/x/headless/health 字段与其余端点未改（transport.test.mjs 的 health 键集合断言仍绿）；未新增依赖（package.json 未动）；未改 profile / README / CHANGELOG / VERSION。",
+    "安全边界：未新增外部请求（只在原有 /connect 交换处加日志与 try/catch）；Cookie/token 值不进报告/evidence（测试用伪造值 dsh-auth-1=delayed-cookie 等）。",
+    "白名单核对：git status --short = M index.js、M lib/rpc.js、?? test/credential-retry.test.mjs，加起点即有的 ?? node_modules（本工作树与主仓的既存 symlink，非本单产生，未动、未删）。evidence/ 与 report/ 为 gitignored 产物。",
+    "未 commit/push/tag/checkout/restore/stash；未重启服务；未跑装/卸软件；未动 a2a-bridge 与其它 package。",
+    "根因行号已逐条核对：变更前 rpc.js:94 `if (token === undefined || token === \"\") return false;`；rpc.js:117-125 credentialExchange 缓存（无 false 判定）；index.js:581-585 warmCredential 只 .catch() 重试（attempt<4，间隔 2s）；index.js:529-530 apply() 起始 clearCredentialFile()；变更后 rpc.js:218-233/165-216/82-129，index.js:528-530/580-589。",
+    "本机为 aio-servers Linux / dsh 0.3.0-rc.4（与 240 同版本）；240 桌面版真机仍未复核，写入 not_verified。"
+  ],
+  "not_verified": [
+    "240 桌面版（dsh 0.3.0-rc.4，profile desktop，DSH_HOME=I:\\dsh-data\\.dsh）真机：本次未部署/未重启，cookie 文件是否出现、桥探 /x/headless/health 是否转 200、uiMode 是否离 headless 均待主控真机验证。",
+    "桌面版首个 warm 失败的确切原因未能真机取证：dsh-host-authentication-token/lib/index.js:1250 是 `webserver/entry-url` 的唯一 listener（entries 由它 push authenticatedUrl(baseUrl)，见 :264-268），dsh-web-app/lib/index.js:179 与 dsh-client-remote-connection/lib/index.js:2598 均以同形 emit 触发；若 desktop 进程未加载 dsh-host-authentication-token（或该 listener 在插件实例所在 cordis root 之外），entries 即为空 → token undefined。该点仅从本机同版本 dsh 安装源码推断，未在 240 真机确认。",
+    "桌面版 electron 主进程是否在插件 apply 之前或之后注册 entry-url listener、以及 warm 1500ms 时 token 是否仍为 undefined（重试窗口 ~150s 是否足够覆盖），需真机日志（新加的 console.warn 原因行）确认。",
+    "桌面版 apply()/插件重挂与旧进程共存的场景下“旧 cookie 仍有效”的前提依赖同进程 token 不变；跨进程重启后旧 cookie 是否立即失效未真机验证（新 cookie 落盘会覆盖，401 时也会删）。"
+  ]
+}

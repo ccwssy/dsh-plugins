@@ -46,7 +46,7 @@ import {
   satisfiesDsh,
 } from "./lib/compare.js";
 import { DSH_ALIAS_PACKAGES, detectDshVersion, isDshManifest } from "./lib/status.js";
-import { CODE_ENDPOINT_UNAVAILABLE, clearCredentialFile, createRpcClient } from "./lib/rpc.js";
+import { CODE_ENDPOINT_UNAVAILABLE, createCredentialWarmer, createRpcClient } from "./lib/rpc.js";
 import { resolveAllowUnsupported, resolveRoutes } from "./lib/apply-config.js";
 import { createSessionOps } from "./lib/session-ops.js";
 import { createA2ADeps, mountA2ASurfaces } from "./lib/a2a-mount.js";
@@ -525,11 +525,9 @@ export async function apply(ctx, config) {
    */
   const credential = createCredentialState();
 
-  // 上一进程留下的凭据文件对新进程无效（cookie 与进程启动令牌绑定）：
-  // 启动即抹掉，避免同机桥先读到旧 cookie 再吃一轮 401。
-  clearCredentialFile();
-
-
+  // 不在 apply() 时清旧 cookie：桌面版重挂插件/同进程再 apply 时，盘上那份
+  // 对本进程仍然有效，删掉会让同机桥立刻 401。真正被拒（401）时由 rpc.js 的
+  // apiFetch 重换分支清文件；新 cookie 落盘则直接覆盖。
   // /api 通道（换 cookie、401 重换一次、endpoint 拼写与参数名协商）搬到了
   // ./lib/rpc.js：它只需要凭据状态、本进程的 base URL 与 connection 服务，
   // 其余状态都归它自己持有。
@@ -577,13 +575,18 @@ export async function apply(ctx, config) {
   // 预热凭据：同机桥（a2a-bridge）是独立进程，0.3.0 起的回环面探活要签名
   // cookie，而插件原本只在「有人投递」时才懒换凭据 —— 桌面版尤其致命：
   // Electron 主进程的内存里握着启动令牌，外部既不落盘也读不到，桥永远等不到
-  // 那份 cookie 落盘。这里在 web 服务就绪后主动换一次，失败重试 4 次。
-  function warmCredential(attempt = 0) {
-    credentialReady().catch(() => {
-      if (attempt < 4) setTimeout(() => warmCredential(attempt + 1), 2000);
-    });
-  }
-  setTimeout(() => warmCredential(), 1500);
+  // 那份 cookie 落盘。这里在 web 服务就绪后主动换一次；失败（false 或异常）
+  // 都退避重试，见 createCredentialWarmer。
+  const credentialWarmer = createCredentialWarmer({ credentialReady });
+  const warmStart = setTimeout(() => credentialWarmer.warm(), 1500);
+  if (typeof warmStart.unref === "function") warmStart.unref();
+  ctx.effect(
+    () => () => {
+      clearTimeout(warmStart);
+      credentialWarmer.stop();
+    },
+    "dsh-dispatch-hub credential warm-up",
+  );
 
   const rpc = rpcClient.rpc;
   const allowUnsupported = resolveAllowUnsupported(config);
