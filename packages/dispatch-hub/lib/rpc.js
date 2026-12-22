@@ -12,6 +12,8 @@
  * 请求都重放这个 cookie。
  *
  * @author 小鱼2
+ * 1.0.1 凭据修复（小鱼）：交换失败（false / throw）不再永久缓存；失败给一行
+ * 节流日志；旧 cookie 只在 401 时抹掉；预热重试抽成 createCredentialWarmer。
  */
 import { randomUUID } from "node:crypto";
 import { writeFileSync, mkdirSync, rmSync } from "node:fs";
@@ -58,6 +60,76 @@ export function clearCredentialFile() {
   }
 }
 
+/** 同一失败原因多久之内不再重复告警（避免每次探活/预热都刷屏）。 */
+const CREDENTIAL_WARN_THROTTLE_MS = 60_000;
+
+/**
+ * 凭据预热循环：失败（交换返回 false 或抛错）也退避重试，直到成功或次数用尽。
+ *
+ * 交换拿不到启动令牌时是 `return false` 而不是异常 —— 旧实现只 `.catch()`
+ * 重试，于是 false 被缓存后永不重试，桌面版的 cookie 文件再也不会出现。
+ *
+ * 退避：2s 起翻倍、单次封顶 30s；默认最多再试 8 次，总窗口约 2.5 分钟。
+ *
+ * @param options.credentialReady - () => Promise<boolean>，来自 createRpcClient。
+ * @param options.setTimeout - timer 工厂（测试注入手动推进）。
+ * @param options.clearTimeout - 对应的清理函数。
+ * @param options.maxRetries - 失败后最多再试几次（默认 8）。
+ * @param options.baseDelayMs - 首次退避（默认 2000）。
+ * @param options.maxDelayMs - 单次退避封顶（默认 30000）。
+ * @returns `{ warm(attempt?), stop() }`。
+ */
+export function createCredentialWarmer(options = {}) {
+  const credentialReady = options.credentialReady;
+  const maxRetries = options.maxRetries ?? 8;
+  const baseDelayMs = options.baseDelayMs ?? 2000;
+  const maxDelayMs = options.maxDelayMs ?? 30000;
+  const schedule =
+    typeof options.setTimeout === "function" ? options.setTimeout : (fn, ms) => setTimeout(fn, ms);
+  const unschedule =
+    typeof options.clearTimeout === "function" ? options.clearTimeout : (handle) => clearTimeout(handle);
+
+  let stopped = false;
+  let timer;
+  let hasTimer = false;
+
+  function retryFrom(attempt) {
+    if (attempt >= maxRetries) return;
+    const delay = Math.min(baseDelayMs * 2 ** attempt, maxDelayMs);
+    timer = schedule(() => {
+      hasTimer = false;
+      warm(attempt + 1);
+    }, delay);
+    hasTimer = true;
+    if (timer !== null && typeof timer === "object" && typeof timer.unref === "function") timer.unref();
+  }
+
+  function warm(attempt = 0) {
+    if (stopped) return;
+    credentialReady().then(
+      (ready) => {
+        if (stopped || ready === true) return;
+        retryFrom(attempt);
+      },
+      () => {
+        if (stopped) return;
+        retryFrom(attempt);
+      },
+    );
+  }
+
+  return {
+    warm,
+    stop() {
+      stopped = true;
+      if (hasTimer) {
+        unschedule(timer);
+        hasTimer = false;
+      }
+    },
+  };
+}
+
 /**
  * @param options.credential - createCredentialState() 的那个对象（apply 拥有）。
  * @param options.baseUrl - () => "http://127.0.0.1:<port>"。
@@ -69,13 +141,26 @@ export function createRpcClient(options) {
   const baseUrl = options.baseUrl;
   const getConnection = options.getConnection;
   const getLaunchToken = options.getLaunchToken;
+  const warn = typeof options.warn === "function" ? options.warn : (line) => console.warn(line);
   let credentialExchange;
+  let warnedReason = "";
+  let warnedAt = 0;
+
+  /** 交换失败一行日志；同一原因 60s 内不重复刷。 */
+  function warnExchangeFailure(reason) {
+    const now = Date.now();
+    if (reason === warnedReason && now - warnedAt < CREDENTIAL_WARN_THROTTLE_MS) return;
+    warnedReason = reason;
+    warnedAt = now;
+    warn("dsh-dispatch-hub: credential exchange failed (" + reason + ")");
+  }
 
   /**
    * Mint the /api credential from this process's own launch token: ask the
    * in-process connection service for the tokenized /connect URL, then keep
    * the cookie it sets. Returns false when the harness does not need one
-   * (older 0.2.x, where /api is open on loopback).
+   * (older 0.2.x, where /api is open on loopback) or when no launch token is
+   * available yet — the caller must not treat false as a cached result.
    */
   async function exchangeCredential() {
     const connection = getConnection();
@@ -89,23 +174,39 @@ export function createRpcClient(options) {
       // @deepseek-ai/dsh-host-authentication-token 的 BrowserAuth 实例，
       // 插件拿不到）。改走同一条 /connect：自己把进程启动令牌拼进 query。
       // 令牌来自 webserver/entry-url 事件（harness 自己打印登录 URL 时
-      // 用的就是这条路），见 getLaunchToken。
+      // 用的就是这条路），见 getLaunchToken。令牌可能晚于 apply 就绪：
+      // 这里返回 false 而不是抛错，等下一次 credentialReady() 重换。
       const token = getLaunchToken === undefined ? undefined : getLaunchToken();
-      if (token === undefined || token === "") return false;
+      if (token === undefined || token === "") {
+        warnExchangeFailure(
+          connection === void 0 && getLaunchToken === void 0 ? "no connection" : "no launch token",
+        );
+        return false;
+      }
       connect.searchParams.set("token", token);
       url = connect.href;
     }
-    const res = await fetch(url, {
-      method: "GET",
-      redirect: "manual",
-    });
+    let res;
+    try {
+      res = await fetch(url, {
+        method: "GET",
+        redirect: "manual",
+      });
+    } catch (error) {
+      warnExchangeFailure("fetch failed: " + (error && error.message ? error.message : String(error)));
+      throw error;
+    }
     if (res.status < 300 || res.status >= 400) {
+      warnExchangeFailure("HTTP " + res.status);
       throw new Error("credential exchange failed: HTTP " + res.status);
     }
     const cookies = readSetCookies(res.headers)
       .map((value) => value.split(";")[0].trim())
       .filter(Boolean);
-    if (cookies.length === 0) throw new Error("credential exchange returned no session cookie");
+    if (cookies.length === 0) {
+      warnExchangeFailure("no session cookie");
+      throw new Error("credential exchange returned no session cookie");
+    }
     credential.adopt(cookies.join("; "));
     // 同机桥（a2a-bridge）跑在另一个进程里，拿不到进程内令牌；把换到的 cookie
     // 落到 0600 文件，桥按同一 DSH_HOME 读取即可探活/投递。0.3.0 起回环面
@@ -116,10 +217,17 @@ export function createRpcClient(options) {
 
   function credentialReady() {
     if (credentialExchange === void 0) {
-      credentialExchange = exchangeCredential().catch((error) => {
-        credentialExchange = void 0;
-        throw error;
-      });
+      credentialExchange = exchangeCredential().then(
+        (ready) => {
+          // 换不到不是可复用的结果：false 不缓存，下一次调用重新交换。
+          if (ready !== true) credentialExchange = void 0;
+          return ready;
+        },
+        (error) => {
+          credentialExchange = void 0;
+          throw error;
+        },
+      );
     }
     return credentialExchange;
   }
@@ -131,6 +239,9 @@ export function createRpcClient(options) {
     const res = await fetch(baseUrl() + path, { ...init, headers });
     if (res.status === 401 && !retried) {
       credential.discard();
+      // 被拒的旧 cookie 从盘上抹掉：桥若先读到它只会继续 401，等下面重换的
+      // 新 cookie 落盘即可恢复。
+      clearCredentialFile();
       credentialExchange = void 0;
       await credentialReady();
       return apiFetch(path, init, true);

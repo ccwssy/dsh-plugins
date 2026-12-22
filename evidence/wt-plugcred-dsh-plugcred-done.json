@@ -1,0 +1,52 @@
+{
+  "task": "wt-plugcred-dsh-plugcred",
+  "sessionId": "session-1bd5a44b-32bc-499c-8b9a-0863f39600d1",
+  "author": "小鱼",
+  "turns_ended": 1,
+  "git_status": "M packages/dispatch-hub/index.js / M packages/dispatch-hub/lib/rpc.js / ?? packages/dispatch-hub/test/credential-retry.test.mjs（另 ?? node_modules 为起点既存 symlink；evidence/ 与 report/ 为 gitignored 产物）",
+  "main_file": "packages/dispatch-hub/lib/rpc.js",
+  "main_sha256": "05a20a101226029880eb91ecaafaf6c9f7a01094509a5dcd33f714c92a08cc7e",
+  "report": "report/wt-plugcred-dsh-plugcred-report.md",
+  "deliverables": [
+    "packages/dispatch-hub/lib/rpc.js",
+    "packages/dispatch-hub/index.js",
+    "packages/dispatch-hub/test/credential-retry.test.mjs",
+    "evidence/wt-plugcred-dsh-plugcred-evidence.json",
+    "evidence/wt-plugcred-dsh-plugcred-done.json",
+    "report/wt-plugcred-dsh-plugcred-report.md"
+  ],
+  "checks": [
+    {
+      "id": "unit-tests",
+      "name": "cd packages/dispatch-hub && node --test test/ → tests 126 / pass 126 / fail 0，exit 0（含新增 4 条；既有测试文件无回归）",
+      "pass": true
+    },
+    {
+      "id": "mutations",
+      "name": "变异 3 条（≥3）：M1 false 缓存 / M2 warm 只 catch / M3 apply 清 cookie，均真注真跑 red exit 1 → restored sha 一致 → green exit 0",
+      "pass": true
+    },
+    {
+      "id": "contract-unchanged",
+      "name": "cookie 路径与 0600 权限、/x/headless/health 字段、其它端点不变；authenticatedUrl 旧路径不变；无新依赖",
+      "pass": true
+    },
+    {
+      "id": "whitelist",
+      "name": "git status 改动 ⊆ 白名单；未 commit/push/checkout/restore/stash，未重启服务",
+      "pass": true
+    },
+    {
+      "id": "desktop-real-machine",
+      "name": "240 桌面版真机验证（cookie 落盘/桥 200/uiMode）由主控执行",
+      "pass": false
+    }
+  ],
+  "mutations_count": 3,
+  "not_verified": [
+    "240 桌面版（dsh 0.3.0-rc.4，profile desktop，DSH_HOME=I:\\dsh-data\\.dsh）真机：本次未部署/未重启，cookie 文件是否出现、桥探 /x/headless/health 是否转 200、uiMode 是否离 headless 均待主控真机验证。",
+    "桌面版首个 warm 失败的确切原因未能真机取证：dsh-host-authentication-token/lib/index.js:1250 是 `webserver/entry-url` 的唯一 listener（entries 由它 push authenticatedUrl(baseUrl)，见 :264-268），dsh-web-app/lib/index.js:179 与 dsh-client-remote-connection/lib/index.js:2598 均以同形 emit 触发；若 desktop 进程未加载 dsh-host-authentication-token（或该 listener 在插件实例所在 cordis root 之外），entries 即为空 → token undefined。该点仅从本机同版本 dsh 安装源码推断，未在 240 真机确认。",
+    "桌面版 electron 主进程是否在插件 apply 之前或之后注册 entry-url listener、以及 warm 1500ms 时 token 是否仍为 undefined（重试窗口 ~150s 是否足够覆盖），需真机日志（新加的 console.warn 原因行）确认。",
+    "桌面版 apply()/插件重挂与旧进程共存的场景下“旧 cookie 仍有效”的前提依赖同进程 token 不变；跨进程重启后旧 cookie 是否立即失效未真机验证（新 cookie 落盘会覆盖，401 时也会删）。"
+  ]
+}
