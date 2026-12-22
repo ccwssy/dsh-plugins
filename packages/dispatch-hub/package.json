@@ -1,6 +1,6 @@
 {
   "name": "dsh-dispatch-hub",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "dsh 宿主侧派工链唯一服务插件：/x/headless 入站派工面 + 实例登记 + A2A/审批面 + a2a_call 出站 + 会话事件外推 · DeepSeek Harness plugin: the single dispatch-chain hub inside the live dsh web process — /x/headless submit/status/events/cancel, instance registry, A2A v1.0 surface with /approvals round-trip, outbound a2a_call, and session event push.",
   "type": "module",
   "main": "index.js",

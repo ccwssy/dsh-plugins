@@ -1,5 +1,12 @@
 ## Unreleased
 
+### Fixed · cookie 凭据换取失败后永不重试（Windows 桌面版桥恒 headless）
+
+- `lib/rpc.js`：`exchangeCredential()` 失败（无 launch token 返回 false / 抛错）后不再缓存该 promise（重置 `credentialExchange`，后续调用会重试）
+- `index.js`：`warmCredential()` 对 false 结果也重试（退避，总窗口 ≥60s）；`apply()` 不再无条件 `clearCredentialFile()`（避免删掉上一进程刚写的有效 cookie）
+- 失败留一行诊断日志（no connection / no launch token / HTTP status）
+- 测试：`test/credential-retry.test.mjs`（首轮 false 不缓存、token 就绪后成功并写 cookie、authenticatedUrl 旧路径不变）
+
 ### 文档 · 1.0.0 改名后的旧名引用收口（无实现/行为变化）
 
 - 现役描述改新名：`packages/agent-preset/presets/qingyu/pc240/AGENTS.md` 的「宿主插件
