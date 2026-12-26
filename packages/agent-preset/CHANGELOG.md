@@ -4,15 +4,15 @@
 
 ## v1.0.8
 
-**子代理默认推理档位降一档（`agentOptions.reasoningEffort: medium`）。**
+**子代理默认推理档位降到 low（`agentOptions.reasoningEffort: low`）。**
 
-主代理默认 high；委派出去的子任务多为调研 / 验证 / 独立脚本，给子代理低一档 effort
+主代理默认 high；委派出去的子任务多为调研 / 验证 / 独立脚本，给子代理最低档 effort
 既便宜又快，委派才有正收益。路由（provider / model）仍继承父级，不钉死。
 
 ### 改动
 
 - `presets/qingyu/agent.cordis.yml`：`delegation` 组的 `tool-subagent` 与
-  `tool-subagent-fork` 两行各加 `agentOptions: { reasoningEffort: medium }`。
+  `tool-subagent-fork` 两行各加 `agentOptions: { reasoningEffort: low }`。
 - `VERSION` / `package.json` → 1.0.8。
 
 ### 验证
