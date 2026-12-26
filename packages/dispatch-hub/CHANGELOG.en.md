@@ -6,6 +6,27 @@ Version numbers follow the plugin's own `package.json`. Usage and install: [READ
 > **The entries between v0.2.15 and v0.6.10 were never translated** — for that range see the
 > Chinese [CHANGELOG.md](CHANGELOG.md), which is complete and authoritative.
 
+## Unreleased
+
+### Added · `turn/end` events carry this turn's result text (1.1.0, evtext)
+
+- `lib/event-push.js`: records each session's latest `assistant/message` plain-text blocks
+  (**reasoning excluded**), keeping the max by `(turn, step)` (highest step within a turn, highest
+  turn across turns); `assistant/message` itself is not pushed.
+- `turn/end` payload `data` keeps its original fields (`turn`/`reason`) and adds `resultText`
+  (string) and `resultTurn` (integer); neither key is added when no usable text exists (old bridges
+  ignore the new fields; new bridges fall back to `pollOnce`). Other events keep their payload shape.
+- Truncation: `eventPush.maxResultChars` (default 32768) cuts on a character boundary without
+  splitting UTF-16 surrogate pairs, suffixed `（已截断，原 N 字符）`.
+- Bounded: `eventPush.maxResultSessions` (default 256) caps the per-session text buffer, evicting
+  the oldest; released on `turn/end`, eviction and `close()`; `stats()` gains a `buffered` reading.
+- Config: `index.js` schema and `resolveEventPushConfig` read `maxResultChars` /
+  `maxResultSessions` (with defaults; old configs keep the default-on and missing url/token disable
+  semantics).
+- Tests: `test/event-push.test.js` gains E1–E5 (reasoning excluded, max step/turn, no-text omits
+  keys, truncation + marker + surrogate boundary + config override, bounded buffer and close
+  release); `test/identity.test.mjs` version expectations synced to 1.1.0.
+
 ## 1.0.0
 
 **Merge + rename (breaking): `dsh-web-submit` 0.9.7 + `dsh-approval-rt` 0.3.4 become `dsh-dispatch-hub` 1.0.0.**

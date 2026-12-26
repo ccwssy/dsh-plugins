@@ -6,7 +6,7 @@
  *   ① `/x/headless/health` 的 `plugin` = `dsh-dispatch-hub`；
  *   ② 实例登记目录 = `$DSH_HOME/dispatch-hub-instances/`（真写/真读，临时 DSH_HOME）；
  *   ③ 凭据 cookie 落盘 = `$DSH_HOME/storages/dsh-dispatch-hub/cookie`（临时 DSH_HOME）；
- *   ④ 包版本 1.0.0（VERSION / package.json / pluginVersion() 三处同值）。
+ *   ④ 包版本 1.1.0（VERSION / package.json / pluginVersion() 三处同值）。
  *
  * @author 小鱼
  */
@@ -131,7 +131,7 @@ test("② 实例登记写/读目录是 dispatch-hub-instances（临时 DSH_HOME�
     const read = readInstances({ env, now: () => Date.now(), isAlive: () => true });
     assert.equal(read.length, 1);
     assert.equal(read[0].port, 41234);
-    assert.equal(read[0].version, "1.0.0");
+    assert.equal(read[0].version, "1.1.0");
   } finally {
     rmSync(tempHome, { recursive: true, force: true });
   }
@@ -179,10 +179,10 @@ test("③ 凭据 cookie 落盘到 storages/dsh-dispatch-hub/cookie（临时 DSH_
   }
 });
 
-test("④ 版本三处同值 1.0.0", () => {
+test("④ 版本三处同值 1.1.0", () => {
   const manifest = JSON.parse(readFileSync(new URL("package.json", ROOT), "utf8"));
   const versionFile = readFileSync(new URL("VERSION", ROOT), "utf8").trim();
-  assert.equal(manifest.version, "1.0.0");
-  assert.equal(versionFile, "1.0.0");
-  assert.equal(pluginVersion(), "1.0.0");
+  assert.equal(manifest.version, "1.1.0");
+  assert.equal(versionFile, "1.1.0");
+  assert.equal(pluginVersion(), "1.1.0");
 });

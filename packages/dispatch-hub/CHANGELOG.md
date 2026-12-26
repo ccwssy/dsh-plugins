@@ -1,5 +1,14 @@
 ## Unreleased
 
+### Added · `turn/end` 事件附带本轮结果正文（1.1.0，evtext）
+
+- `lib/event-push.js`：内部记录每个会话最近一条 `assistant/message` 的纯 text 块（**排除 reasoning**），按 `(turn, step)` 取最大（同 turn 取 step 最大、跨 turn 取 turn 最大）；`assistant/message` 本身不外推
+- `turn/end` 的 payload `data` 保留原字段（`turn`/`reason`）并新增 `resultText`（字符串）与 `resultTurn`（整数）；没有可用正文时不加这两个字段（旧桥忽略新字段，新桥缺 `resultText` 回退 pollOnce）；其余事件 payload 形状不变
+- 截断：`eventPush.maxResultChars`（默认 32768）超限按字符截断（不切碎 UTF-16 代理对），末尾标注「（已截断，原 N 字符）」
+- 有界：`eventPush.maxResultSessions`（默认 256）限制会话正文缓冲，超限淘汰最旧；`turn/end` 发完 / 淘汰 / `close()` 释放；`stats()` 增 `buffered` 读数
+- 配置：`index.js` schema 与 `resolveEventPushConfig` 读 `maxResultChars` / `maxResultSessions`（含默认值；旧配置默认开启，url/token 缺失仍 disable 的语义不变）
+- 测试：`test/event-push.test.js` 新增 E1–E5（混合块排除 reasoning、多 step / 多 turn 取最大、无文本不带 key、截断+标记+代理对边界+config 覆盖、会话缓冲有界与 close 释放）；`test/identity.test.mjs` 版本期望随 1.1.0 同步
+
 ### Fixed · cookie 凭据换取失败后永不重试（Windows 桌面版桥恒 headless）
 
 - `lib/rpc.js`：`exchangeCredential()` 失败（无 launch token 返回 false / 抛错）后不再缓存该 promise（重置 `credentialExchange`，后续调用会重试）

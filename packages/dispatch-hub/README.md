@@ -417,6 +417,8 @@ zstdcat ~/.dsh/sessions/<workspace>/<sessionId>/session.v4.jsonl*.zstd |
 | `eventPush.enabled` | `true` | 会话事件外推开关；缺 url/token 时静默关闭并 warn 一次 |
 | `eventPush.url` | `"http://127.0.0.1:9902/internal/event"` | 桥的事件接收端点 |
 | `eventPush.token` | `""` | 外推 Bearer 凭据；空则读约定环境变量 `DSH_EVENT_PUSH_TOKEN`（不得写死） |
+| `eventPush.maxResultChars` | `32768` | `turn/end` 附带正文的字符上限；超出按字符截断并在末尾标注「（已截断，原 N 字符）」 |
+| `eventPush.maxResultSessions` | `256` | 会话正文缓冲的会话表上限（有界，超限淘汰最旧；`turn/end` 后释放） |
 
 ## 独立 A2A 监听 + `a2a_call` 工具
 
@@ -544,12 +546,20 @@ harness 不允许给已经开过 turn 的会话重新 compose,所以复用会话
   "at": "<ISO 可空>", "data": { "...": "..." } }
 ```
 
+- `turn/end` 的 `data` 保留原字段（`turn`/`reason`）并新增 `resultText`（字符串，本轮纯 text 块拼接）
+  与 `resultTurn`（整数，取自那次累计的 turn）；没有可用正文时不加这两个字段（旧桥忽略新字段）。
+- 正文来源：hub 内部记录每个会话最近一条 `assistant/message` 的 `content[].type=="text"` 文本
+  （**排除 reasoning 块**），按 `(turn, step)` 取最大（同 turn 取 step 最大，跨 turn 取 turn 最大）。
+  `assistant/message` 本身**不外推**，只进本地正文缓冲；缓冲有界（`eventPush.maxResultSessions`），
+  超限淘汰最旧，`turn/end` 发完/淘汰/`close()` 均释放。
+- 超长截断：正文超 `eventPush.maxResultChars` 按字符截断（不切碎 UTF-16 代理对），末尾标注
+  「（已截断，原 N 字符）」。
 - 带 `Authorization: Bearer <token>`（`eventPush.token` 或 `DSH_EVENT_PUSH_TOKEN`，代码里不写死）。
 - 幂等：本地按 `sessionId:seq:event` 有界去重；桥侧也按同键去重。
 - 可靠性：异步非阻塞发送；失败进有界本地队列（上限 `MAX_EVENT_QUEUE=128`），指数退避重试，
   队列满丢最旧并记摘要日志；断网恢复后自动补发。**队列不持久化**：进程重启后未送出的事件会丢，
   但不会崩。关闭开关或缺少 url/token 时静默关闭（warn 一次），行为与未加该功能前一致。
-- 边界：不解析会话正文、不做业务判定、不改宿主事件流、不写桥任务账。
+- 边界：不做业务判定、不改宿主事件流、不写桥任务账；正文只用于 `turn/end` 附带，不写日志。
 
 ## 变更历史
 

@@ -6,7 +6,11 @@
  *
  *   { event, sessionId, contextId, seq, at, data }
  *
- * 只做「搬运」：不解析会话正文、不做业务判定、不改宿主事件流、不写桥任务账。
+ * 1.1.0 新增：内部记录每个会话最近一条 `assistant/message` 的纯 text 块（排除
+ * reasoning），`turn/end` 的 `data` 直接附带本轮 `resultText` / `resultTurn`，
+ * 桥不必再 poll status；没有可用正文时不加这两个字段（旧桥忽略新字段）。
+ *
+ * 只做「搬运」：不改宿主事件流、不做业务判定、不写桥任务账。
  *
  * 可靠性的边界（写明，别指望没做的部分）：
  *   - 发送异步非阻塞；失败进**有界**本地队列，指数退避重试；队列满丢最旧并记摘要日志；
@@ -42,6 +46,12 @@ export const BACKOFF_BASE_MS = 500;
 export const BACKOFF_MAX_MS = 30_000;
 /** 单次 POST 的超时。 */
 export const PUSH_TIMEOUT_MS = 5_000;
+/** 单条结果正文的字符上限（超出截断并在末尾标注原长）。 */
+export const DEFAULT_MAX_RESULT_CHARS = 32_768;
+/** 会话正文缓冲的会话表上限（有界，超限淘汰最旧）。 */
+export const DEFAULT_MAX_RESULT_SESSIONS = 256;
+/** 截断标记（原 N 字符为截断前正文长度）。 */
+export const TRUNCATED_SUFFIX = (originalChars) => "（已截断，原 " + String(originalChars) + " 字符）";
 
 /**
  * 归一化 eventPush 配置段并回答「到底开没开」。
@@ -51,7 +61,7 @@ export const PUSH_TIMEOUT_MS = 5_000;
  *
  * @param raw - hub config 的 `eventPush` 段。
  * @param env - 环境变量表，默认 process.env。
- * @returns `{ configured, url, token, effective, reason }`。
+ * @returns `{ configured, url, token, maxResultChars, maxResultSessions, effective, reason }`。
  */
 export function resolveEventPushConfig(raw, env = process.env) {
   const value = raw !== null && typeof raw === "object" ? raw : {};
@@ -65,14 +75,17 @@ export function resolveEventPushConfig(raw, env = process.env) {
   const fromConfig = typeof value.token === "string" ? value.token.trim() : "";
   const fromEnv = typeof env?.[EVENT_PUSH_TOKEN_ENV] === "string" ? env[EVENT_PUSH_TOKEN_ENV].trim() : "";
   const token = fromConfig !== "" ? fromConfig : fromEnv;
-  if (!configured) return { configured, url, token, effective: false, reason: "disabled" };
-  if (url === "") return { configured, url, token, effective: false, reason: "missing-url" };
-  if (token === "") return { configured, url, token, effective: false, reason: "missing-token" };
-  return { configured, url, token, effective: true, reason: null };
+  const maxResultChars = positiveInt(value.maxResultChars, DEFAULT_MAX_RESULT_CHARS);
+  const maxResultSessions = positiveInt(value.maxResultSessions, DEFAULT_MAX_RESULT_SESSIONS);
+  const base = { configured, url, token, maxResultChars, maxResultSessions };
+  if (!configured) return { ...base, effective: false, reason: "disabled" };
+  if (url === "") return { ...base, effective: false, reason: "missing-url" };
+  if (token === "") return { ...base, effective: false, reason: "missing-token" };
+  return { ...base, effective: true, reason: null };
 }
 
 /** 构造一次事件的 payload；字段名与桥侧契约逐字一致。 */
-export function buildPayload(session, event) {
+export function buildPayload(session, event, result = null) {
   const type = typeof event?.type === "string" ? event.type : "";
   const sessionId = typeof session?.id === "string" ? session.id : "";
   const contextRaw = session?.contextId ?? session?.header?.contextId ?? event?.contextId;
@@ -88,7 +101,48 @@ export function buildPayload(session, event) {
     }
   }
   const data = event?.data !== null && typeof event?.data === "object" ? event.data : {};
-  return { event: type, sessionId, contextId, seq, at, data };
+  const withResult =
+    type === "turn/end" && result !== null
+      ? { ...data, resultText: result.text, resultTurn: result.turn }
+      : data;
+  return { event: type, sessionId, contextId, seq, at, data: withResult };
+}
+
+/** 从一条 `assistant/message` 事件里提取 (turn, step, seq) 与纯 text 块拼接。 */
+function readAssistantResult(event) {
+  const data = event?.data;
+  if (data === null || typeof data !== "object") return null;
+  const blocks = Array.isArray(data.message?.content) ? data.message.content : [];
+  const text = blocks
+    .filter((block) => block?.type === "text" && typeof block.text === "string")
+    .map((block) => block.text)
+    .join("\n");
+  const turn = Number(data.turn);
+  const step = Number(data.step);
+  const rawSeq = Number(event?.seq);
+  return {
+    turn: Number.isFinite(turn) ? Math.trunc(turn) : -1,
+    step: Number.isFinite(step) ? Math.trunc(step) : -1,
+    seq: Number.isFinite(rawSeq) ? Math.trunc(rawSeq) : -1,
+    text,
+  };
+}
+
+/** 同 turn 取 step 最大，跨 turn 取 turn 最大；同 (turn, step) 取 seq 最大。 */
+function isNewerResult(next, prev) {
+  if (prev === void 0) return true;
+  if (next.turn !== prev.turn) return next.turn > prev.turn;
+  if (next.step !== prev.step) return next.step > prev.step;
+  return next.seq > prev.seq;
+}
+
+/** 超上限按字符截断；不切碎 UTF-16 代理对，末尾标注原长。 */
+function truncateResultText(text, maxChars) {
+  if (text.length <= maxChars) return text;
+  let cut = maxChars;
+  const last = text.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return text.slice(0, cut) + TRUNCATED_SUFFIX(text.length);
 }
 
 /**
@@ -98,7 +152,8 @@ export function buildPayload(session, event) {
  * @param options.logger - 告警接收者，默认 console。
  * @param options.env - 环境变量表，默认 process.env。
  * @param options.fetchImpl - 注入的 HTTP 实现，默认全局 fetch（测试用假 server / 假 fetch）。
- * @param options.maxQueue / maxDedup / backoffBaseMs / backoffMaxMs / timeoutMs — 测试可注入。
+ * @param options.maxQueue / maxDedup / backoffBaseMs / backoffMaxMs / timeoutMs —
+ *   测试可注入；maxResultChars / maxResultSessions 默认取 config 归一化值。
  * @returns `{ enabled, observe, close, stats }`。
  */
 export function createEventPush(options = {}) {
@@ -110,6 +165,8 @@ export function createEventPush(options = {}) {
   const backoffBaseMs = positiveNumber(options.backoffBaseMs, BACKOFF_BASE_MS);
   const backoffMaxMs = Math.max(backoffBaseMs, positiveNumber(options.backoffMaxMs, BACKOFF_MAX_MS));
   const timeoutMs = positiveNumber(options.timeoutMs, PUSH_TIMEOUT_MS);
+  const maxResultChars = positiveInt(options.maxResultChars, settings.maxResultChars);
+  const maxResultSessions = positiveInt(options.maxResultSessions, settings.maxResultSessions);
 
   const stats = {
     sent: 0,
@@ -141,7 +198,7 @@ export function createEventPush(options = {}) {
       },
       close() {},
       stats() {
-        return { ...stats };
+        return { ...stats, buffered: 0 };
       },
     };
   }
@@ -151,6 +208,8 @@ export function createEventPush(options = {}) {
   const queue = [];
   /** 本地幂等表：key -> true（插入序，超上限淘汰最旧）。 */
   const seen = new Map();
+  /** 每个会话最近胜出的一条 assistant 正文（有界，超上限淘汰最旧；turn/end 后释放）。 */
+  const results = new Map();
   let pumping = false;
   let retryTimer = null;
   /** 正在发送 / 等待重试的那一条；失败时留在这里等退避，不丢回队列。 */
@@ -280,17 +339,43 @@ export function createEventPush(options = {}) {
     enabled: true,
     /**
      * 处理一条宿主会话事件。非覆盖事件名直接忽略（不崩、不发送）。
+     * `assistant/message` 只进本地正文缓冲（不外推），按 (turn, step) 取最大。
      *
      * @returns true 表示这份事件被接受并进入发送/队列路径；重复键或忽略返回 false。
      */
     observe(session, event) {
       if (closed) return false;
       const type = typeof event?.type === "string" ? event.type : "";
+      if (type === "assistant/message") {
+        const record = readAssistantResult(event);
+        if (record === null) return false;
+        const sessionId = typeof session?.id === "string" ? session.id : "";
+        if (!isNewerResult(record, results.get(sessionId))) return false;
+        results.delete(sessionId);
+        results.set(sessionId, {
+          turn: record.turn,
+          step: record.step,
+          seq: record.seq,
+          text: truncateResultText(record.text, maxResultChars),
+        });
+        while (results.size > maxResultSessions) {
+          results.delete(results.keys().next().value);
+        }
+        return false;
+      }
       if (!SUPPORTED_EVENT_TYPES.includes(type)) {
         stats.ignored += 1;
         return false;
       }
       const payload = buildPayload(session, event);
+      if (type === "turn/end") {
+        // turn/end 自带正文后即释放该会话缓冲（缓冲有界，不需要等淘汰）。
+        const stored = results.get(payload.sessionId);
+        results.delete(payload.sessionId);
+        if (stored !== void 0 && stored.text !== "") {
+          payload.data = { ...payload.data, resultText: stored.text, resultTurn: stored.turn };
+        }
+      }
       const key = payload.sessionId + ":" + payload.seq + ":" + payload.event;
       if (!remember(key)) return false;
       enqueue({ payload, key, attempts: 0 });
@@ -303,9 +388,10 @@ export function createEventPush(options = {}) {
       queue.length = 0;
       inflight = null;
       seen.clear();
+      results.clear();
     },
     stats() {
-      return { ...stats, queued: queue.length + (inflight === null ? 0 : 1) };
+      return { ...stats, queued: queue.length + (inflight === null ? 0 : 1), buffered: results.size };
     },
   };
 }

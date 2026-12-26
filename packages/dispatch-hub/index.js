@@ -56,7 +56,12 @@ import {
   resolveConfig as resolveApprovalConfig,
 } from "./lib/approval/config.js";
 import { mountApprovals } from "./lib/approval/mount.js";
-import { DEFAULT_EVENT_PUSH_URL, createEventPush } from "./lib/event-push.js";
+import {
+  DEFAULT_EVENT_PUSH_URL,
+  DEFAULT_MAX_RESULT_CHARS,
+  DEFAULT_MAX_RESULT_SESSIONS,
+  createEventPush,
+} from "./lib/event-push.js";
 
 export const name = "dsh-dispatch-hub";
 
@@ -277,6 +282,10 @@ export const Config = z.object({
     enabled: z.boolean().default(true),
     url: z.string().default(DEFAULT_EVENT_PUSH_URL),
     token: z.string().default(""),
+    /** turn/end 附带正文的字符上限（超出截断并标注原长）。 */
+    maxResultChars: z.number().default(DEFAULT_MAX_RESULT_CHARS),
+    /** 会话正文缓冲的会话表上限（有界，超限淘汰最旧）。 */
+    maxResultSessions: z.number().default(DEFAULT_MAX_RESULT_SESSIONS),
   }).default({}),
 });
 

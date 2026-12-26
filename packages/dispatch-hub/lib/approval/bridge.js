@@ -39,6 +39,11 @@ export function createApprovalRelay(options = {}) {
     }
     const logger = options.logger ?? console;
     const onPending = typeof options.onPending === 'function' ? options.onPending : null;
+    const onSettled = typeof options.onSettled === 'function'
+        ? options.onSettled
+        : (options.ctx && typeof options.ctx.emit === 'function'
+            ? (payload) => options.ctx.emit('approval/settled', payload)
+            : null);
     const state = { forwarded: 0, settledByDownstream: 0, lastError: null };
 
     /**
@@ -85,6 +90,21 @@ export function createApprovalRelay(options = {}) {
 
         // 唯一出口：记录被某条路径推到终态后 resolve。
         // 三条路径 —— 主控回填 / 下游作答 / 超时兜底 —— 都会走到这里。
+        if (onSettled !== null) {
+            record.promise.then((outcome) => {
+                try {
+                    onSettled({
+                        sessionId: record.sessionId,
+                        approvalId: record.id,
+                        callId: record.callId ?? null,
+                        toolName: record.toolName,
+                        outcome,
+                    });
+                } catch (error) {
+                    warn('onSettled failed: ' + String(error?.message ?? error));
+                }
+            }, () => {});
+        }
         return record.promise;
     }
 
