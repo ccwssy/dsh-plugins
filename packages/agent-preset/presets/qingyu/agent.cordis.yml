@@ -264,12 +264,18 @@
         toolName: subagent
         modelSelection: true
         modelDiscovery: true
+        # 子代理 effort 低一档（主代理 high → 子代理 medium）：子任务多为调研/验证/独立脚本，
+        # 便宜、快，也让主代理不自己扛。模型/路由仍继承父级（不给 provider/model）。
+        agentOptions:
+          reasoningEffort: medium
 
     - id: tool-subagent-fork
       name: '@deepseek-ai/dsh-tool-subagent'
       config:
         provider: fork
         toolName: subagent_fork
+        agentOptions:
+          reasoningEffort: medium
 
 # ── background jobs ─────────────────────────────────────────────────────────
 
