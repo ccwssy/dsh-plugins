@@ -9,7 +9,10 @@
  *   ③ 失败进队列并按指数退避重试，恢复后自动补发；队列有界（满则丢最旧）；
  *   ④ 关闭开关 / 缺 token 或 url 时一条不发（并只 warn 一次、不打印 token）；
  *   ⑤ 未知事件名不崩、不发送；
- *   ⑥ token 可取约定 env，不得写死在代码里。
+ *   ⑥ token 可取约定 env，不得写死在代码里；
+ *   ⑦ 1.1.0：assistant/message 正文累计，turn/end 的 data 附带 resultText / resultTurn
+ *       （纯 text 块、排除 reasoning、按 (turn, step) 取最大、超长截断、无正文不加字段、
+ *        会话缓冲有界且 turn/end 后释放）。
  *
  * @author 小鱼
  */
@@ -19,6 +22,8 @@ import { createServer } from "node:http";
 import {
   BACKOFF_BASE_MS,
   DEFAULT_EVENT_PUSH_URL,
+  DEFAULT_MAX_RESULT_CHARS,
+  DEFAULT_MAX_RESULT_SESSIONS,
   EVENT_PUSH_TOKEN_ENV,
   MAX_EVENT_QUEUE,
   SUPPORTED_EVENT_TYPES,
@@ -27,6 +32,36 @@ import {
 } from "../lib/event-push.js";
 
 const quiet = { warn() {} };
+
+/** 造一条 assistant/message session 事件（内容块按宿主结构）。 */
+function assistantEvent({ turn = 1, step = 1, seq = 1, blocks = [] } = {}) {
+  return {
+    type: "assistant/message",
+    seq,
+    time: 1_700_000_000_000,
+    data: {
+      turn,
+      step,
+      message: { role: "assistant", content: blocks },
+    },
+  };
+}
+
+/** 用假 fetch 捕获发出的 payload（不启 server，断言更快更稳）。 */
+function capturePush({ config = {}, ...options } = {}) {
+  const sent = [];
+  const push = createEventPush({
+    config: { enabled: true, url: "http://127.0.0.1:1/internal/event", token: "t", ...config },
+    env: {},
+    logger: quiet,
+    fetchImpl: async (_url, init) => {
+      sent.push(JSON.parse(init.body));
+      return { ok: true, status: 202 };
+    },
+    ...options,
+  });
+  return { push, sent };
+}
 
 function waitFor(predicate, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;
@@ -264,4 +299,183 @@ test("⑥ token 取约定 env，Bearer 头随之变化（不写死）", async ()
     push.close();
     await server.close();
   }
+});
+
+test("E1 混合块：turn/end 的 resultText 只含 text 块、排除 reasoning", async () => {
+  const { push, sent } = capturePush();
+  try {
+    const mixed = assistantEvent({
+      turn: 2,
+      step: 1,
+      blocks: [
+        { type: "reasoning", text: "内部思考不该出现在正文" },
+        { type: "text", text: "第一段" },
+        { type: "tool-call", id: "call-1", name: "bash" },
+        { type: "text", text: "第二段" },
+      ],
+    });
+    assert.equal(push.observe({ id: "s-e1" }, mixed), false, "assistant/message 不外推");
+    const turnEnd = {
+      type: "turn/end",
+      seq: 9,
+      time: 1_700_000_000_000,
+      data: { turn: 2, reason: { kind: "completed" } },
+    };
+    assert.equal(push.observe({ id: "s-e1" }, turnEnd), true);
+    await waitFor(() => sent.length === 1);
+    const body = sent[0];
+    assert.equal(body.event, "turn/end");
+    assert.equal(body.data.resultText, "第一段\n第二段");
+    assert.equal(body.data.resultText.includes("内部思考"), false);
+    assert.equal(body.data.resultTurn, 2);
+    assert.equal(body.data.turn, 2);
+    assert.deepEqual(body.data.reason, { kind: "completed" });
+    assert.equal("resultText" in turnEnd.data, false, "不得污染宿主事件 data");
+  } finally {
+    push.close();
+  }
+});
+
+test("E2 同 turn 取 step 最大（乱序到达也一样）", async () => {
+  const { push, sent } = capturePush();
+  try {
+    push.observe({ id: "s-step" }, assistantEvent({ turn: 1, step: 1, seq: 2, blocks: [{ type: "text", text: "草稿" }] }));
+    push.observe({ id: "s-step" }, assistantEvent({ turn: 1, step: 2, seq: 3, blocks: [{ type: "text", text: "终稿" }] }));
+    push.observe({ id: "s-step" }, assistantEvent({ turn: 1, step: 1, seq: 4, blocks: [{ type: "text", text: "迟到的草稿" }] }));
+    push.observe({ id: "s-step" }, { type: "turn/end", seq: 5, time: 1, data: { turn: 1, reason: { kind: "completed" } } });
+    await waitFor(() => sent.length === 1);
+    assert.equal(sent[0].data.resultText, "终稿");
+    assert.equal(sent[0].data.resultTurn, 1);
+  } finally {
+    push.close();
+  }
+});
+
+test("E2 跨 turn 取 turn 最大（乱序到达也一样）", async () => {
+  const { push, sent } = capturePush();
+  try {
+    push.observe({ id: "s-turn" }, assistantEvent({ turn: 1, step: 3, seq: 2, blocks: [{ type: "text", text: "旧答案" }] }));
+    push.observe({ id: "s-turn" }, assistantEvent({ turn: 2, step: 1, seq: 3, blocks: [{ type: "text", text: "新答案" }] }));
+    push.observe({ id: "s-turn" }, assistantEvent({ turn: 1, step: 9, seq: 4, blocks: [{ type: "text", text: "迟到的旧答案" }] }));
+    push.observe({ id: "s-turn" }, { type: "turn/end", seq: 5, time: 1, data: { turn: 2, reason: { kind: "completed" } } });
+    await waitFor(() => sent.length === 1);
+    assert.equal(sent[0].data.resultText, "新答案");
+    assert.equal(sent[0].data.resultTurn, 2);
+  } finally {
+    push.close();
+  }
+});
+
+test("E3 无 assistant 文本时 turn/end 不带 resultText/resultTurn（key 不存在）", async () => {
+  const { push, sent } = capturePush();
+  try {
+    // ① 从未收到 assistant/message
+    push.observe({ id: "s-none" }, { type: "turn/end", seq: 1, time: 1, data: { turn: 1, reason: { kind: "completed" } } });
+    // ② 只有 reasoning
+    push.observe({ id: "s-reason" }, assistantEvent({ blocks: [{ type: "reasoning", text: "只思考" }] }));
+    push.observe({ id: "s-reason" }, { type: "turn/end", seq: 2, time: 2, data: { turn: 1, reason: { kind: "completed" } } });
+    // ③ 只有 tool-call
+    push.observe({ id: "s-tool" }, assistantEvent({ blocks: [{ type: "tool-call", id: "c", name: "bash" }] }));
+    push.observe({ id: "s-tool" }, { type: "turn/end", seq: 3, time: 3, data: { turn: 1, reason: { kind: "completed" } } });
+    await waitFor(() => sent.length === 3);
+    for (const body of sent) {
+      assert.equal(Object.hasOwn(body.data, "resultText"), false, body.sessionId + " 不应带 resultText");
+      assert.equal(Object.hasOwn(body.data, "resultTurn"), false, body.sessionId + " 不应带 resultTurn");
+      assert.deepEqual(Object.keys(body.data).sort(), ["reason", "turn"]);
+    }
+  } finally {
+    push.close();
+  }
+});
+
+test("E4 超长截断 + 截断标记 + 上限可配（config 覆盖）与代理对边界", async () => {
+  const defaults = resolveEventPushConfig({}, {});
+  assert.equal(defaults.maxResultChars, DEFAULT_MAX_RESULT_CHARS);
+  assert.equal(defaults.maxResultSessions, DEFAULT_MAX_RESULT_SESSIONS);
+  const overridden = resolveEventPushConfig({ maxResultChars: 16, maxResultSessions: 7 }, {});
+  assert.equal(overridden.maxResultChars, 16);
+  assert.equal(overridden.maxResultSessions, 7);
+
+  const long = "0123456789abc"; // 13 字符
+  const first = capturePush({ config: { maxResultChars: 8 } });
+  try {
+    first.push.observe({ id: "s-long" }, assistantEvent({ turn: 1, step: 1, blocks: [{ type: "text", text: long }] }));
+    first.push.observe({ id: "s-long" }, { type: "turn/end", seq: 1, time: 1, data: { turn: 1 } });
+    await waitFor(() => first.sent.length === 1);
+    assert.equal(first.sent[0].data.resultText, "01234567（已截断，原 13 字符）");
+  } finally {
+    first.push.close();
+  }
+
+  // 切点落在代理对中间：必须退一格，不产出孤立代理
+  const emoji = "abc😀def"; // 8 code units / 7 码点
+  const second = capturePush({ config: { maxResultChars: 4 } });
+  try {
+    second.push.observe({ id: "s-emoji" }, assistantEvent({ turn: 1, step: 1, blocks: [{ type: "text", text: emoji }] }));
+    second.push.observe({ id: "s-emoji" }, { type: "turn/end", seq: 1, time: 1, data: { turn: 1 } });
+    await waitFor(() => second.sent.length === 1);
+    assert.equal(second.sent[0].data.resultText, "abc（已截断，原 8 字符）");
+    assert.equal(/[\uD800-\uDFFF]/.test(second.sent[0].data.resultText), false, "不得留下孤立代理");
+  } finally {
+    second.push.close();
+  }
+
+  // 恰好不超上限：不截断、不加标记
+  const exact = capturePush({ config: { maxResultChars: 5 } });
+  try {
+    exact.push.observe({ id: "s-exact" }, assistantEvent({ turn: 1, step: 1, blocks: [{ type: "text", text: "12345" }] }));
+    exact.push.observe({ id: "s-exact" }, { type: "turn/end", seq: 1, time: 1, data: { turn: 1 } });
+    await waitFor(() => exact.sent.length === 1);
+    assert.equal(exact.sent[0].data.resultText, "12345");
+  } finally {
+    exact.push.close();
+  }
+});
+
+test("E5 会话正文缓冲有界（超限淘汰最旧）且 turn/end 后释放", async () => {
+  const { push, sent } = capturePush({ config: { maxResultSessions: 2 } });
+  try {
+    for (let i = 1; i <= 4; i += 1) {
+      push.observe({ id: "sess-" + i }, assistantEvent({ turn: 1, step: 1, blocks: [{ type: "text", text: "text-" + i }] }));
+    }
+    assert.equal(push.stats().buffered, 2, "会话表不得超过 maxResultSessions");
+    push.observe({ id: "sess-1" }, { type: "turn/end", seq: 1, time: 1, data: { turn: 1, reason: { kind: "completed" } } });
+    push.observe({ id: "sess-4" }, { type: "turn/end", seq: 2, time: 2, data: { turn: 1, reason: { kind: "completed" } } });
+    await waitFor(() => sent.length === 2);
+    const byId = new Map(sent.map((body) => [body.sessionId, body]));
+    assert.equal(Object.hasOwn(byId.get("sess-1").data, "resultText"), false, "最旧会话已被淘汰");
+    assert.equal(byId.get("sess-4").data.resultText, "text-4");
+    assert.equal(push.stats().buffered, 1, "turn/end 后只释放该会话缓冲（剩 sess-3）");
+    push.observe({ id: "sess-3" }, { type: "turn/end", seq: 3, time: 3, data: { turn: 1, reason: { kind: "completed" } } });
+    assert.equal(push.stats().buffered, 0, "sess-3 的 turn/end 后缓冲全清");
+  } finally {
+    push.close();
+  }
+});
+
+test("E5 close 后无残留缓冲/队列/定时器", async () => {
+  let calls = 0;
+  const push = createEventPush({
+    config: { enabled: true, url: "http://127.0.0.1:1/internal/event", token: "t", maxResultSessions: 8 },
+    env: {},
+    logger: quiet,
+    backoffBaseMs: 5,
+    backoffMaxMs: 10,
+    fetchImpl: async () => {
+      calls += 1;
+      return { ok: false, status: 503 };
+    },
+  });
+  push.observe({ id: "s-a" }, assistantEvent({ blocks: [{ type: "text", text: "草稿A" }] }));
+  push.observe({ id: "s-b" }, assistantEvent({ blocks: [{ type: "text", text: "草稿B" }] }));
+  assert.equal(push.stats().buffered, 2);
+  push.observe({ id: "s-c" }, { type: "turn/end", seq: 1, time: 1, data: { turn: 1 } });
+  await waitFor(() => calls >= 1);
+  push.close();
+  const afterClose = calls;
+  await sleep(40);
+  assert.equal(calls, afterClose, "close 后不得再发或重试");
+  assert.equal(push.stats().queued, 0);
+  assert.equal(push.stats().buffered, 0);
+  assert.equal(push.observe({ id: "s-d" }, assistantEvent({ blocks: [{ type: "text", text: "x" }] })), false);
 });

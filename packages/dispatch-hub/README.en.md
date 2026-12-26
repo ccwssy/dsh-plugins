@@ -425,6 +425,8 @@ move the task's output inside the session workspace instead of using this preset
 | `eventPush.enabled` | `true` | Session event push switch; silently off with one warning when url/token is missing |
 | `eventPush.url` | `"http://127.0.0.1:9902/internal/event"` | Bridge event receiver endpoint |
 | `eventPush.token` | `""` | Push Bearer token; falls back to `DSH_EVENT_PUSH_TOKEN` (never hard-coded) |
+| `eventPush.maxResultChars` | `32768` | Max characters for the `turn/end` result text; longer text is truncated and suffixed `（已截断，原 N 字符）` |
+| `eventPush.maxResultSessions` | `256` | Cap on the per-session result-text buffer (bounded, evicts oldest; released on `turn/end`) |
 
 ## Approvals (`/approvals`) and session event push (`eventPush`)
 
@@ -448,13 +450,24 @@ POSTing each to `eventPush.url`:
   "at": "<ISO or null>", "data": { "...": "..." } }
 ```
 
+- `turn/end` keeps its original `data` fields (`turn`/`reason`) and adds `resultText` (string, the
+  turn's concatenated plain-text blocks) and `resultTurn` (integer, the buffered turn). Both keys
+  are omitted when no usable text exists (old bridges ignore the new fields).
+- Text source: the hub records each session's latest `assistant/message` `content[].type=="text"`
+  blocks (**reasoning blocks excluded**) and takes the max by `(turn, step)` (highest step within a
+  turn, highest turn across turns). `assistant/message` itself is **not pushed**; it only feeds the
+  bounded local buffer (`eventPush.maxResultSessions`, evicts oldest, released on `turn/end` / eviction /
+  `close()`).
+- Truncation: text over `eventPush.maxResultChars` is cut on a character boundary (no split UTF-16
+  surrogate pair) and suffixed `（已截断，原 N 字符）`.
 - `Authorization: Bearer <token>` from `eventPush.token` or `DSH_EVENT_PUSH_TOKEN` (not hard-coded).
 - Idempotent locally by `sessionId:seq:event` (bounded table); the bridge dedupes the same key too.
 - Async non-blocking; failures go to a bounded queue (`MAX_EVENT_QUEUE=128`) with exponential
   backoff, overflow drops the oldest with a summary log, and delivery resumes after the network
   returns. The queue is **not persisted**: pending events may be lost across a restart, never crash.
 - Off switch (or missing url/token) silently disables the feature with one warning; behaviour stays
-  identical to before the feature existed. No payload parsing / business decisions / bridge ledger writes.
+  identical to before the feature existed. No business decisions / bridge ledger writes; push data
+  parsing is limited to the `turn/end` result text and is never logged.
 
 ## Changelog
 
