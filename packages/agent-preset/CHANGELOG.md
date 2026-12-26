@@ -2,6 +2,25 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.0.8
+
+**子代理默认推理档位降一档（`agentOptions.reasoningEffort: medium`）。**
+
+主代理默认 high；委派出去的子任务多为调研 / 验证 / 独立脚本，给子代理低一档 effort
+既便宜又快，委派才有正收益。路由（provider / model）仍继承父级，不钉死。
+
+### 改动
+
+- `presets/qingyu/agent.cordis.yml`：`delegation` 组的 `tool-subagent` 与
+  `tool-subagent-fork` 两行各加 `agentOptions: { reasoningEffort: medium }`。
+- `VERSION` / `package.json` → 1.0.8。
+
+### 验证
+
+- `node --test test/` → tests 96 / pass 96 / fail 0。
+- 已同步本机 web / headless 与 240 desktop 的 `profiles/*/node_modules/dsh-agent-preset-qingyu/`
+  运行时副本（sha256 与前缀一致）。
+
 ## v1.0.7
 
 **补回被 prompt 白名单挡掉的 `timeline:planning` 段；任务清单纪律收紧更新时机。**
