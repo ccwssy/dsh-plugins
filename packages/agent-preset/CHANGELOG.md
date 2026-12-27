@@ -2,6 +2,26 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.1.0
+
+**适配 dsh 0.4.0-rc.1：移除已被 dsh 0.4 移除的 workflow 引擎行，兼容范围抬到 0.4。**
+
+### 改动
+
+- `presets/qingyu/agent.cordis.yml`：删除 `workflow` 组（`@deepseek-ai/dsh-workflow-ptc`、
+  `@deepseek-ai/dsh-tool-workflow`，两包在 npm 上没有 0.4.x 发布）；同时删掉 `delegation`
+  组上不再有提供方的 `isolate.workflowEngine`。其余被引用的 `@deepseek-ai/*` 包在
+  0.4.0-rc.1 均仍有发布，所用事件/API（`system-prompt/assemble`、`plan:policy`、
+  `tools:ptc-only`、`tools:sdk`、`agent/pre-step`、`agent/created`、`tools/result` 等）
+  在 0.4.0-rc.1 中仍然存在。
+- `package.json` / `VERSION` → 1.1.0；`engines.dsh` 与 peer 改为 `>=0.4.0-rc.1 <0.5.0`。
+- 回归：`test/workflow-realm.test.mjs` 改为断言 0.4 不可用的 workflow 行/隔离键不回流。
+
+### 验证
+
+- `node --test test/`（结果见交付回执）。
+- 在 0.4.0-rc.1 desktop profile 实测加载（结果见交付回执）。
+
 ## v1.0.8
 
 **子代理默认推理档位降到 low（`agentOptions.reasoningEffort: low`）。**

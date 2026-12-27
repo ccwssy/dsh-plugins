@@ -68,13 +68,13 @@ export function satisfiesDsh(version) {
 }
 
 /**
- * 合并后的 dsh-dispatch-hub 1.0.0 取合并前两个包支持范围的交集：
- * 下界抬到 0.2.2-rc.5（approval-rt 实测下限），上界保持 0.4.0。
+ * dsh-dispatch-hub 1.1.1 起面向 dsh 0.4.x：下界 0.4.0-rc.1（带 prerelease，
+ * 这样 `0.4.0-rc.1` 才能满足 SemVer 的 prerelease 规则），上界 `<0.5.0`。
  *
  * 这里是范围的**唯一来源**：package.json 顶层 `engines.dsh` 与 peerDependencies
  * 抄同一串，index.js re-export 给 health/report 用（写在 dsh.engines 里不会被读取）。
  */
-export const SUPPORTED_DSH_RANGE = ">=0.2.2-rc.5 <0.4.0";
+export const SUPPORTED_DSH_RANGE = ">=0.4.0-rc.1 <0.5.0";
 
 /**
  * 判定 `>=a <b` 形式的区间（低含、高不含）。

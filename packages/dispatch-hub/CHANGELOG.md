@@ -1,3 +1,25 @@
+## 1.1.1
+
+**适配 dsh 0.4.0-rc.1：历史分页改走 0.4.0 仍提供的 `session/events`，并更新兼容范围。**
+
+### 改动
+
+- `lib/session-ops.js`：`readHistory()` 的 RPC 从已移除的 `session.page` / `session.history`
+  切换到 `session.events`（`session/events`）。请求体不变：`address` + `throughSeq: MAX_SEQ`
+  + `maxMessages`；0.4.0 的 `session/events` 在超游标时仍返回 `session history cut N exceeds M`，
+  原有「按回报游标重试一次」和 `{ records, hasMore }` 读取路径保持不变。
+  0.3.0-rc.5 同时提供 `session/events`，所以回退旧版也能读。
+- `lib/compare.js` 与 `package.json` / `VERSION`：支持范围统一为 `>=0.4.0-rc.1 <0.5.0`，
+  包版本 1.1.1。0.4.0-rc.1 仍有的 `session/create|list|prompt|cancel|selectModel` 与
+  `workspace/create`、`workspace/insertSessionBefore` 均经源码核对未变，`/x` 与 A2A 路由不变。
+- 回归：`test/session-history.test.mjs` 锁定 `session.events` 调用与超游标重试；
+  `test/transport.test.mjs` / `test/identity.test.mjs` 同步新范围与新版本号。
+
+### 验证
+
+- `node --test test/`（结果见交付回执）。
+- 在 0.4.0-rc.1 desktop profile 实测加载、历史读取与投递（结果见交付回执）。
+
 ## Unreleased
 
 ### Added · `turn/end` 事件附带本轮结果正文（1.1.0，evtext）

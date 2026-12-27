@@ -23,7 +23,7 @@ shell 持久化跨命令保状态，高扇出工具族按需分页。
 | 工具分页 | 匹配 `mcp__*` / `browser_*` / `task_board_*` / `team_*` / `squad*` / `ui_*` / `ssh_*` 七族前缀的工具默认不在会话可见面上，用 `tool_activate` 按需拉回（LRU 上限 3）。族没挂到就匹配不到，无副作用 |
 | 成本折叠 | 把 5 个「定义重、与编码主路径无关」的工具折进分页（`a2a` / `misc` 两个 namespace）。**派工编排族已常驻**，见下文 |
 | **精确代码导航** | `lsp` 工具：`goToDefinition` / `findReferences` / `goToImplementation` / `hover`。grep 猜不准的符号关系（同名、同前缀、字符串里出现的名字）由语言服务器给真位置。三个行：`dsh-lsp`（接缝）+ `dsh-lsp-stdio`（provider）+ `dsh-tool-lsp`（工具） |
-| **并行编排** | `workflow` 组（`isolate.workflowEngine`）：`workflow-ptc`（3 并发 / 64 总数）+ `tool-workflow`。适合「同一改动模式铺到十几个文件」的高扇出重构 |
+| **并行编排** | dsh 0.4.0 起已从内核移除 workflow 引擎，本预设 1.1.0 也移除了 `workflow` 组；并行编排不再声明（单层委派仍由 `delegation` 组提供） |
 | 自带注册器 | 插件激活时把 `presets/qingyu/` 注册进 harness 的 agent-preset registry，**不用手抄任何插件行到 profile** |
 | 工作区指令 | 自己声明 `agent-instructions` 行：`.git` 项目根到会话 cwd 的每层 `AGENTS.md`/`CLAUDE.md`（含 `.local.md`）+ 用户全局 `~/.dsh/AGENTS.md`，按 `instructionsMaxBytes` 分链预算 |
 | 文件工具 | 自己声明 `tool-fs` + `tool-fs-search` 行：`read` / `write` / `edit` / `glob` / `grep` / **`read_image`**。Web bundle 会在 host scope 关掉这两行，不自行声明的话 web profile 的会话**没有任何文件工具**（连图片都读不了） |
@@ -72,7 +72,7 @@ shell 持久化跨命令保状态，高扇出工具族按需分页。
 
 ## 环境要求
 
-- `dsh` **>= 0.3.0-rc.1 < 0.4.0**（`package.json` 的**顶层** `engines.dsh`；实测于 0.3.0-rc.1）
+- `dsh` **>= 0.4.0-rc.1 < 0.5.0**（`package.json` 的**顶层** `engines.dsh`；0.4.0-rc.1 实测）
 - **0.2.x 不再支持**：1.0.4 起 preset 行改用 `tool-registry-*`，该包首个发布版本是 `0.2.3-alpha.3`，0.2.2 及更早解析不到这两行——版本门必须与实现同源，不能靠运行期才失败
 - Node.js **>= 20**
 
@@ -398,7 +398,7 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
   host 层根本不存行，属于「只有预设才会挂」的项。这里不声明它们，是**有意不要**这项能力，
   不是漏补。
 - **不要 artifact 渲染 / Office / 并行工作流**。`present`、`tool-office`、
-  `workflow-ptc` + `tool-workflow` 同为预设专属行，本模式不用。
+`workflow-ptc` + `tool-workflow` 已随 dsh 0.4.0 从内核移除，0.4.0-rc.1 的预设不再声明它们。
   （`tool-ask-user` 曾在此列，2026-12-08 移出：见下条。）
 - **不声明宿主已经挂好的护栏**（v1.0.0 核对）。`dsh-repeat-tool-reminder` 与
   `dsh-tool-call-timeout-policy` 在 `dsh-base` 的 458–462 / 418–419 行**已挂载**，

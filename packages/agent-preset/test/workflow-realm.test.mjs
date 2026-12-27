@@ -1,14 +1,8 @@
 /**
- * Regression suite for the `workflowEngine` realm.
- *
- * WHY THIS SUITE EXISTS: the official presets put `workflow-ptc` INSIDE their
- * `delegation` group and isolate the engine with `true` (a LocalRealm). This
- * preset keeps the workflow rows in their own group, so a `true` label in both
- * places would open TWO independent realms — and moving `workflow-ptc` into
- * `delegation` later would leave `ctx.workflowEngine` unresolvable, silently,
- * because a tool that cannot see its service simply never registers. A shared
- * string label is what keeps the split safe: every row carrying the label joins
- * one realm, no matter which group it sits in.
+ * dsh 0.4.0 removed the workflow engine (`@deepseek-ai/dsh-workflow-ptc` and
+ * `@deepseek-ai/dsh-tool-workflow` have no 0.4.x npm release). This preset
+ * must not keep naming those removed packages or isolate a `workflowEngine`
+ * service that no provider offers any more.
  *
  * Run: node --test test/
  */
@@ -21,35 +15,34 @@ import { test } from 'node:test'
 import { parseComposition } from '../lib/yaml.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const composition = parseComposition(readFileSync(join(here, '../presets/qingyu/agent.cordis.yml'), 'utf8'))
+const source = readFileSync(join(here, '../presets/qingyu/agent.cordis.yml'), 'utf8')
+const composition = parseComposition(source)
 const rowById = (rows, id) => rows.find(row => row.id === id)
 
-/** The realm label both groups must share. */
-const REALM_LABEL = 'workflow-engine'
-
-test('delegation and workflow join the same named realm', () => {
-  const delegation = rowById(composition, 'delegation')
-  const workflow = rowById(composition, 'workflow')
-  assert.ok(delegation && workflow, 'both groups must exist')
-  assert.deepEqual(delegation.isolate, { workflowEngine: REALM_LABEL })
-  assert.deepEqual(workflow.isolate, { workflowEngine: REALM_LABEL })
+test('preset does not name packages that have no 0.4.x release', () => {
+  const names = []
+  const collect = rows => {
+    for (const row of rows ?? []) {
+      if (typeof row?.name === 'string') names.push(row.name)
+      if (Array.isArray(row?.config)) collect(row.config)
+    }
+  }
+  collect(composition)
+  const hits = names.filter(name => name === '@deepseek-ai/dsh-workflow-ptc' || name === '@deepseek-ai/dsh-tool-workflow')
+  assert.deepEqual(hits, [], `preset still declares removed workflow packages: ${JSON.stringify(hits)}`)
 })
 
-test('no group isolates the engine with a boolean label', () => {
-  // `true` means a fresh LocalRealm per entry. Two of them can never share the
-  // provider, which is the defect this suite exists to prevent.
+test('preset has no workflow group and no workflowEngine isolation', () => {
+  assert.equal(rowById(composition, 'workflow'), undefined, 'the workflow group must be removed on 0.4.x')
   for (const row of composition) {
-    const label = row.isolate?.workflowEngine
-    if (label === undefined) continue
-    assert.equal(typeof label, 'string', `row ${row.id} isolates workflowEngine with ${JSON.stringify(label)}; it must carry the shared label`)
+    assert.equal(row.isolate?.workflowEngine, undefined,
+      `row ${row.id} still isolates workflowEngine, but 0.4.0 has no workflowEngine provider`)
   }
 })
 
-test('the provider and its consumer stay in one group', () => {
-  // `tool-workflow` injects `workflowEngine`; `workflow-ptc` provides it. They
-  // are only guaranteed to meet because they sit in the same group (and thus
-  // the same realm) today.
-  const workflow = rowById(composition, 'workflow')
-  const ids = workflow.config.map(row => row.id)
-  assert.deepEqual(ids, ['workflow-ptc', 'tool-workflow'])
+test('delegation remains the single-layer delegation entry point', () => {
+  const delegation = rowById(composition, 'delegation')
+  assert.ok(delegation, 'delegation group must still exist')
+  const ids = delegation.config.map(row => row.id)
+  assert.deepEqual(ids, ['tool-subagent-control', 'tool-subagent', 'tool-subagent-fork'])
 })

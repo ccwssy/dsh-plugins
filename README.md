@@ -37,10 +37,10 @@ DeepSeek Harness（dsh）**自研插件**的 monorepo。所有包都是 dsh 生�
 
 | 包 | dsh | Node |
 |---|---|---|
-| `agent-preset` | `>=0.3.0-rc.1 <0.4.0` | — |
-| `plugin-turn-guard` | `>=0.2.2-rc.5 <0.3.0` | `>=22.19` |
-| `dispatch-hub` | `>=0.2.2-rc.5 <0.4.0` | `>=22.19` |
-| `workspace-bump` | `>=0.3.0-rc.2 <0.4.0` | `>=20` |
+| `agent-preset` | `>=0.4.0-rc.1 <0.5.0` | — |
+| `plugin-turn-guard` | `>=0.4.0-rc.1 <0.5.0` | `>=22.19` |
+| `dispatch-hub` | `>=0.4.0-rc.1 <0.5.0` | `>=22.19` |
+| `workspace-bump` | `>=0.4.0-rc.1 <0.5.0` | `>=20` |
 
 ### 旧 dsh 用旧插件，不为旧运行时做兼容分支
 
@@ -51,6 +51,7 @@ DeepSeek Harness（dsh）**自研插件**的 monorepo。所有包都是 dsh 生�
 |---|---|
 | `0.2.2-rc.5` ~ `0.2.x` | `agent-preset` **≤ 1.0.3**（1.0.4 起 preset 行换成 `tool-registry-*`，该包 0.2.2 及更早不存在）；其余包同下行 |
 | `0.3.0-rc.1` ~ `0.3.x` | `agent-preset` ≥ 1.0.4；`dispatch-hub` ≥ 1.0.0（合并后统一范围 `>=0.2.2-rc.5 <0.4.0`；凭据走 `webserver/entry-url` 启动令牌）；`turn-guard` 声明上限 `<0.3.0`，正式版 0.3.0 发布前需同步放宽 |
+| `0.4.0-rc.1` ~ `0.4.x` | `agent-preset` **1.1.0** 起（移除 0.4 已不存在的 workflow 两行）；`dispatch-hub` **1.1.1** 起（历史读取改 `session/events`）；`plugin-turn-guard` **0.4.1** 起、`workspace-bump` **0.1.1** 起（仅范围对齐，无代码改动）；范围统一 `>=0.4.0-rc.1 <0.5.0` |
 
 按版本回退（钉 tag，实测 pnpm 12.21 解析到对应 commit；别写 `#refs/tags/…`，那样拿到的是
 annotated tag 对象而不是 commit）：

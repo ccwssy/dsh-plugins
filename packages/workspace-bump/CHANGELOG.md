@@ -1,3 +1,16 @@
+## 0.1.1
+
+**适配 dsh 0.4.0-rc.1：放宽版本门，代码不需要改动。**
+
+- `engines.dsh` / `peerDependencies.@deepseek-ai/dsh`：`>=0.3.0-rc.2 <0.4.0` →
+  `>=0.4.0-rc.1 <0.5.0`；`VERSION` / `package.json` → 0.1.1。
+- 对照 0.4.0-rc.1 源码核对：`workspaces.list.getSnapshot()` 仍有
+  `items` / `archivedSessionIds` / `pinnedSessionIds` / `phase`；
+  `WorkspaceView` 仍带 `workspaceId` / `sessionIds` / `archivedSessionIds`；
+  `workspaces.insertBefore(workspaceId, beforeWorkspaceId?)` 与
+  `uiWorkspace.openSession(sessionId)` 均保持不变。
+- `node --test test/`（结果见交付回执）。
+
 ## 0.1.0
 
 首个版本：Web 侧边栏工作区自动置顶。

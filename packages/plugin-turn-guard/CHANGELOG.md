@@ -3,6 +3,18 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)，版本号形如 `x.y.z`（不带 `v` 前缀）。
 「升级后维护」见 `README.md`。
 
+## [0.4.1] - 2026-12-27
+
+**适配 dsh 0.4.0-rc.1：放宽版本门，代码不需要改动。**
+
+- `engines.dsh` / `peerDependencies.@deepseek-ai/dsh`：`>=0.2.2-rc.5 <0.4.0` →
+  `>=0.4.0-rc.1 <0.5.0`；`VERSION` / `package.json` → 0.4.1。
+- 对照 0.4.0-rc.1 源码核对：`agent/turn-stopping`（`{ turn, signal }` 且由
+  `agentEvents()` 融合 `agent`）、`session/event`（`(session, event)`）、
+  `agent.inject(UserMessage)` 均仍存在；`assistant/message.data` 仍带
+  `turn` / `step` / `message.content` / `stream` / `interrupted`，判据与文案不变。
+- `node --test test/`（结果见交付回执）。
+
 ## [0.4.0] - 2026-12-16
 
 **reasoning-only stop 不再静默放行：末步只有 reasoning、无对外文本、无 tool call 时注入续跑。**

@@ -38,7 +38,9 @@
 # because the host plane holds no row for them in the first place — they are
 # preset-only rows, so naming them here would ADD a capability rather than
 # restore one. The rest are deliberately out of scope: the persona asks for no
-# artifact rendering, no Office documents and no parallel workflow engine.
+# artifact rendering, no Office documents and no parallel workflow engine. In
+# dsh 0.4.0 `workflow-ptc` / `tool-workflow` were removed from the harness, so
+# the workflow group is no longer declared here at all.
 # See README "What it deliberately does not do".
 #
 # `tool-ask-user` USED TO BE ON THAT LIST AND NO LONGER IS (2026-12-08). It is
@@ -237,20 +239,12 @@
 # this group's scope, so exactly one row in one scope may enable it; the fork
 # row below leaves it off (same asymmetry the official roster uses).
 #
-# WHY `workflowEngine` IS ISOLATED HERE, AS A NAMED REALM: the official presets
-# put `workflow-ptc` / `tool-workflow` INSIDE this group and isolate the engine
-# with `true` (a LocalRealm). This preset keeps those two rows in their own
-# `workflow` group instead — but a `true` label here would then open a SECOND,
-# independent realm, and moving `workflow-ptc` into this group later would leave
-# `ctx.workflowEngine` unresolvable inside it. A string label is joined by every
-# entry that carries it, so the two groups stay separate while resolving ONE
-# engine (the provider lives in `workflow`; nothing in this group reads it
-# today, so isolation is inert until that changes).
+# dsh 0.4.0 已移除 workflow 引擎（`@deepseek-ai/dsh-workflow-ptc` 与
+# `@deepseek-ai/dsh-tool-workflow` 没有 0.4.x 发布），因此这个组不再为
+# `workflowEngine` 建隔离域；`subagent` / `subagent_fork` 仍是本预设的委派入口。
 - id: delegation
   name: cordis:group
   group: true
-  isolate:
-    workflowEngine: 'workflow-engine'
   config:
     - id: tool-subagent-control
       name: '@deepseek-ai/dsh-tool-subagent-control'
@@ -572,37 +566,13 @@
     - id: tool-lsp
       name: '@deepseek-ai/dsh-tool-lsp'
 
-# ── workflow：并行编排 ──────────────────────────────────────────────────────
+# ── workflow（0.4.0 移除）────────────────────────────────────────────────────
 #
-# 并行工作流引擎，与 `delegation` 那个组是两件事：`delegation` 是单层派工
-# （`subagent` / `subagent_fork`），`workflow-ptc` 是脚本化的多代理编排。
-#
-# 为什么现在挂：大范围重构（同一改动模式铺到十几个文件）串行做等于浪费墙钟，
-# 而这是编码任务里最典型的高扇出形状。
-#
-# `workflowEngine` 必须 isolate：`dsh-workflow-ptc` 是 Cordis 服务，realm 外的
-# provider 会发布到 root store，preset registry 直接拒绝挂载。
-#
-# 这里的 label 与上面 `delegation` 组**共用一个名字**，不是 `true`：两个组各开一个
-# LocalRealm 的话，将来把 `workflow-ptc` 挪进 `delegation` 会得到两个互不可见的
-# realm，`ctx.workflowEngine` 直接断。同 label = 同一个 realm，组怎么拆都能解析。
-#
-# 3 / 64 取自本机 desktop profile 既有配置（12 核 32GB），不是猜的。
-- id: workflow
-  name: cordis:group
-  group: true
-  isolate:
-    workflowEngine: 'workflow-engine'
-  config:
-    - id: workflow-ptc
-      name: '@deepseek-ai/dsh-workflow-ptc'
-      config:
-        provider: spawn
-        maxConcurrentAgents: 3
-        maxTotalAgents: 64
-
-    - id: tool-workflow
-      name: '@deepseek-ai/dsh-tool-workflow'
+# 0.3.0-rc.5 及以前的 `workflow-ptc` / `tool-workflow` 两行随 dsh 0.4.0 一起移除：
+# 这两个包在 npm 上没有 0.4.x 发布（next 标签停在 0.3.0-rc.5），0.4.0 的
+# upgrade guide 也在 v0.3.0-rc.3 明确「workflow 与 Ralph 工具被移除」。
+# 本预设不再声明任何 workflow 行；并行编排能力只保留单层委派（delegation 组）。
+# 不要在 0.4.x 上把旧行加回来——旧包依赖的 API 在 0.4.0 已不存在。
 
 # ── prompt shape ────────────────────────────────────────────────────────────
 

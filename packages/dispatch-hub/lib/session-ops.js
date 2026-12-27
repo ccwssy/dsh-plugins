@@ -107,8 +107,9 @@ export function createSessionOps(options) {
   }
 
   /**
-   * Read a session event page. Current harnesses page a durable address
-   * ("session.page"); older ones returned "session.history" directly.
+   * Read a session event page. dsh 0.4.0 keeps `session/events` (with
+   * `session/page` and `session/history` removed); 0.3.0-rc.4/rc.5 already
+   * expose `session/events` alongside the removed legacy `session/page`.
    */
   async function readHistory(sessionId, maxMessages) {
     const request = {
@@ -118,7 +119,7 @@ export function createSessionOps(options) {
     };
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const page = await rpc("session.page", request);
+        const page = await rpc("session.events", request);
         return { events: page.records || [], hasMore: !!page.hasMore };
       } catch (error) {
         const message = String((error && error.message) || error);
@@ -136,7 +137,7 @@ export function createSessionOps(options) {
         return { events: history.events || [], hasMore: !!history.hasMore };
       }
     }
-    throw new Error("session.page rejected every log cut");
+    throw new Error("session.events rejected every log cut");
   }
 
   return { attachSession, ensureWorkspace, liveSession, readHistory, setSessionPermission };

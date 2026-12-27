@@ -214,13 +214,13 @@ t("credential：adopt(undefined) 不算换取成功（空值不能冒充 cookie�
 // ── 附：本次改动没有放宽的既有判据 ──────────────────────────────────────
 // 版本范围是这个插件唯一的「拒绝服务」闸门，删通道不许顺手动它。
 
-t("支持范围取两包交集：0.2.2-rc.5 起可用（含 0.3.x），0.4.0 起拒绝", () => {
-  assert.equal(SUPPORTED_DSH_RANGE, ">=0.2.2-rc.5 <0.4.0");
-  assert.equal(satisfiesDsh("0.2.2-rc.4"), false);
-  assert.equal(satisfiesDsh("0.2.2-rc.5"), true);
-  assert.equal(satisfiesDsh("0.3.0-rc.1"), true);
-  assert.equal(satisfiesDsh("0.3.0"), true);
-  assert.equal(satisfiesDsh("0.4.0"), false);
+t("支持范围：0.4.0-rc.1 起可用（含 0.4.x），0.3.x 与 0.5.0 拒绝", () => {
+  assert.equal(SUPPORTED_DSH_RANGE, ">=0.4.0-rc.1 <0.5.0");
+  assert.equal(satisfiesDsh("0.3.0-rc.5"), false);
+  assert.equal(satisfiesDsh("0.4.0-alpha.3"), false);
+  assert.equal(satisfiesDsh("0.4.0-rc.1"), true);
+  assert.equal(satisfiesDsh("0.4.0"), true);
+  assert.equal(satisfiesDsh("0.5.0"), false);
 });
 
 finish();
