@@ -17,13 +17,13 @@ shell 持久化跨命令保状态，高扇出工具族按需分页。
 
 | 机制 | 效果 |
 |---|---|
-| 编程专家人格 | 1,348 字符，只写模型默认**不会做对**的事：先读后写、先验证再宣称、最小正确改动、错误必须传播、结论要有工具输出支撑 |
+| 编程专家人格 | 1,767 字符，只写模型默认**不会做对**的事：先读后写、先验证再宣称、最小正确改动、错误必须传播、结论要有工具输出支撑、独立子任务同回合并发派工 |
 | 原生工具呈现 | 默认 `native`：工具 schema 直接上线，**每次调用零包装**。`ptc` 仍可选，适合挂 MCP 后工具面扇出的部署 |
 | 持久化 shell | `dsh-terminal` + `dsh-tool-*-persistent` 组：状态跨命令保持，免去每条命令重进目录、重导环境变量。`timeoutMs=300000` |
 | 工具分页 | 匹配 `mcp__*` / `browser_*` / `task_board_*` / `team_*` / `squad*` / `ui_*` / `ssh_*` 七族前缀的工具默认不在会话可见面上，用 `tool_activate` 按需拉回（LRU 上限 3）。族没挂到就匹配不到，无副作用 |
 | 成本折叠 | 把 5 个「定义重、与编码主路径无关」的工具折进分页（`a2a` / `misc` 两个 namespace）。**派工编排族已常驻**，见下文 |
 | **精确代码导航** | `lsp` 工具：`goToDefinition` / `findReferences` / `goToImplementation` / `hover`。grep 猜不准的符号关系（同名、同前缀、字符串里出现的名字）由语言服务器给真位置。三个行：`dsh-lsp`（接缝）+ `dsh-lsp-stdio`（provider）+ `dsh-tool-lsp`（工具） |
-| **并行编排** | dsh 0.4.0 起已从内核移除 workflow 引擎，本预设 1.1.0 也移除了 `workflow` 组；并行编排不再声明（单层委派仍由 `delegation` 组提供） |
+| **并行编排** | dsh 0.4.0 移除了 workflow 引擎，本预设**不声明任何并行编排插件行**（1.1.0 已移除 `workflow` 组）。替代路径三条：① **并行派工**用常驻 `subagent`——入口 `subagent` / `subagent_fork`，收口 `list_agents` / `send_message` / `wait_agent`（`interrupt_agent` 默认关闭，要打断须在 `tool-subagent-control` 行开 `interrupt: true`）；独立子任务在**同一回合**并发发起多个 `subagent`，别再串行等。② **长线跨轮**用已内置的 Goal：`create_goal` / `update_goal` + `command-goal` / `tool-goal` 行，只给跨回合的长期目标。③ **确定性 JS 编排**由自研 Cordis 插件用 `ctx.subagents.startActivation({ delivery: 'caller' })` 自编承担，不进默认工具面。**Team 模式（`dsh-agent-team` / `dsh-tool-agent-team`）不是默认挂载项**——属可选协作增强，需要共享任务板 / 依赖时再自行加行 |
 | 自带注册器 | 插件激活时把 `presets/qingyu/` 注册进 harness 的 agent-preset registry，**不用手抄任何插件行到 profile** |
 | 工作区指令 | 自己声明 `agent-instructions` 行：`.git` 项目根到会话 cwd 的每层 `AGENTS.md`/`CLAUDE.md`（含 `.local.md`）+ 用户全局 `~/.dsh/AGENTS.md`，按 `instructionsMaxBytes` 分链预算 |
 | 文件工具 | 自己声明 `tool-fs` + `tool-fs-search` 行：`read` / `write` / `edit` / `glob` / `grep` / **`read_image`**。Web bundle 会在 host scope 关掉这两行，不自行声明的话 web profile 的会话**没有任何文件工具**（连图片都读不了） |
@@ -141,7 +141,7 @@ dsh plugin --profile <profile> add file:/absolute/path/to/dsh-plugins/packages/a
 不依赖 dsh 进程的一层（回归测试，改判定逻辑必跑）：
 
 ```bash
-cd packages/agent-preset && node --test test/    # 96 项全绿，含双挂载判定与配置覆盖
+cd packages/agent-preset && node --test test/    # 100 项全绿，含双挂载判定与配置覆盖
 ```
 
 ```bash
@@ -459,7 +459,7 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
   对 `path.win32` 不是，`resolve()` / `join()` 于是拼出 cwd 前缀、`displayPath` 的前缀也拼出反斜杠。
   这是**测试与实现的路径契约不一致**，不是实现 bug（`lib/` 未改）。修法是让测试用同一套 `path`
   函数构造期望值（`resolve(tmpdir(), ...)`、`join(root, ...)`），断言口径随平台走而不是绕开断言。
-  现在 `node --test test/` 在两平台都是 96 项全绿（见 CHANGELOG v1.0.6 / v1.0.7）。
+  现在 `node --test test/` 在两平台都是全绿（v1.0.6 / v1.0.7 时为 96 项，v1.1.1 起 100 项）。
 
 
 ---
