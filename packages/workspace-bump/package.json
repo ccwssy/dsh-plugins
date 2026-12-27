@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-bump",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "有新会话出现时，把它所属的工作区自动移到侧边栏工作区列表最顶端，并打开这个新会话；多个工作区都有新会话时按新会话时间排列，最新在前。DeepSeek Harness Web client plugin: when a new session appears, bump its workspace to the top of the sidebar workspace list and open that session; multiple workspaces are ordered by latest new-session time, newest first.",
   "keywords": [
     "deepseek",
@@ -13,6 +13,11 @@
     "sidebar",
     "session"
   ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ccwssy/dsh-plugins.git",
+    "directory": "packages/workspace-bump"
+  },
   "license": "MIT",
   "type": "module",
   "main": "index.js",

@@ -1,3 +1,10 @@
+## 1.1.2
+
+**补 npm 仓库元数据：`repository.directory` 指向本 monorepo 子目录，支持按包名 tag 查更新；无代码变动。**
+
+- `package.json`：新增 `repository`（`https://github.com/ccwssy/dsh-plugins.git`，`directory: packages/dispatch-hub`）；版本号 1.1.1 → 1.1.2。
+- `VERSION` → 1.1.2；`test/identity.test.mjs` 版本断言同步 1.1.2；`engines.dsh` / peer 范围与 `lib/` 不动。
+
 ## 1.1.1
 
 **适配 dsh 0.4.0-rc.1：历史分页改走 0.4.0 仍提供的 `session/events`，并更新兼容范围。**

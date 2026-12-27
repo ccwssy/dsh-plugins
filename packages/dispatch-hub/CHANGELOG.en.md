@@ -6,6 +6,13 @@ Version numbers follow the plugin's own `package.json`. Usage and install: [READ
 > **The entries between v0.2.15 and v0.6.10 were never translated** — for that range see the
 > Chinese [CHANGELOG.md](CHANGELOG.md), which is complete and authoritative.
 
+## 1.1.2
+
+**npm repository metadata only: `repository.directory` points to this monorepo subpackage; no runtime code changes.**
+
+- `package.json`: add `repository` (`https://github.com/ccwssy/dsh-plugins.git`, `directory: packages/dispatch-hub`); version 1.1.1 → 1.1.2.
+- `VERSION` → 1.1.2; `test/identity.test.mjs` assertion synchronized; `engines.dsh` / peer range and `lib/` unchanged.
+
 ## Unreleased
 
 ### Added · `turn/end` events carry this turn's result text (1.1.0, evtext)

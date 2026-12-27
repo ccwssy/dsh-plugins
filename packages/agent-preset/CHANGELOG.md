@@ -2,6 +2,13 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.1.3
+
+**补 npm 仓库元数据：`repository.directory` 指向本 monorepo 子目录，支持按包名 tag 查更新；无代码变动。**
+
+- `package.json`：新增 `repository`（`https://github.com/ccwssy/dsh-plugins.git`，`directory: packages/agent-preset`）；版本号 1.1.2 → 1.1.3。
+- `VERSION` → 1.1.3；`engines.dsh` / peer 范围不变，`lib/` 与 persona 不动。
+
 ## v1.1.2
 
 **persona 补「No code sprawl」防屎山规则（英文 1 条 bullet），README 人格行同步；工具面零变动。**
