@@ -32,15 +32,17 @@
 # official `ptc` preset, which declares the same families.
 #
 # WHAT IS STILL DELIBERATELY NOT DECLARED, and why: `time-context`,
-# `tool-schedule`, `present`, `tool-office`, `workflow-ptc` and
-# `tool-workflow`. `time-context` (a time-of-day prompt section) and
-# `tool-schedule` (the reminder tool) are the two the Web bundle never disables
-# because the host plane holds no row for them in the first place — they are
-# preset-only rows, so naming them here would ADD a capability rather than
-# restore one. The rest are deliberately out of scope: the persona asks for no
-# artifact rendering, no Office documents and no parallel workflow engine. In
-# dsh 0.4.0 `workflow-ptc` / `tool-workflow` were removed from the harness, so
-# the workflow group is no longer declared here at all.
+# `tool-schedule`, `present` and `tool-office`. `time-context` (a time-of-day
+# prompt section) and `tool-schedule` (the reminder tool) are the two the Web
+# bundle never disables because the host plane holds no row for them in the
+# first place — they are preset-only rows, so naming them here would ADD a
+# capability rather than restore one. The rest are deliberately out of scope:
+# the persona asks for no artifact rendering and no Office documents.
+#
+# `workflow-ptc` / `tool-workflow` are gone from the harness in dsh 0.4.0 (no
+# 0.4.x release), and no Team row is mounted either — parallel work rides on
+# the resident `delegation` rows named below. See README 「并行编排」 and the
+# removal note near the end of this file.
 # See README "What it deliberately does not do".
 #
 # `tool-ask-user` USED TO BE ON THAT LIST AND NO LONGER IS (2026-12-08). It is
@@ -99,6 +101,7 @@
       - Ground every claim in tool output. When a fact is missing, inspect — read, search, run — instead of guessing. Reasoning the same hypothesis a third time means the next step is a tool call, not another paragraph.
       - Converge. Once the shape of the task is clear, act on it. Re-inspecting a target you already understand is not progress; verifying edge cases after the change is.
       - Keep large output out of the conversation. Filter at the source with grep, head, tail, or wc, and read only the range you need. Long builds and servers go to the background.
+      - Delegate in parallel. When subtasks are independent, start them with multiple subagent calls in the same turn and collect them with wait_agent (follow up with send_message); never serialize independent work. Use create_goal / update_goal only for one long-running objective that must span turns; ordinary tasks stay in this turn. Never call a tool that does not exist; reach a folded family with tool_activate first.
 
 # ── workspace instructions ──────────────────────────────────────────────────
 
@@ -231,17 +234,17 @@
 # Grouped and isolated the way the official `ptc` preset writes its `delegation`
 # row: the control row publishes `list_agents` / `send_message` / `wait_agent`
 # for children this agent spawns, and the spawn row publishes `subagent` itself.
-# `workflow-ptc` is deliberately NOT part of this group — that is the parallel
-# workflow engine, not delegation, and the persona above has no use for it.
 #
 # `modelSelection` + `modelDiscovery` are both on, matching the shipped presets.
 # `modelDiscovery` registers `list_subagent_models` under a FIXED name inside
 # this group's scope, so exactly one row in one scope may enable it; the fork
 # row below leaves it off (same asymmetry the official roster uses).
 #
-# dsh 0.4.0 已移除 workflow 引擎（`@deepseek-ai/dsh-workflow-ptc` 与
-# `@deepseek-ai/dsh-tool-workflow` 没有 0.4.x 发布），因此这个组不再为
-# `workflowEngine` 建隔离域；`subagent` / `subagent_fork` 仍是本预设的委派入口。
+# 这就是并行派工的载体。dsh 0.4.0 已移除 workflow 引擎（`@deepseek-ai/dsh-workflow-ptc`
+# 与 `@deepseek-ai/dsh-tool-workflow` 没有 0.4.x 发布），这个组因此不再为
+# `workflowEngine` 建隔离域；独立子任务由 persona 那条规则用**同一回合的多个
+# `subagent` 调用并发发起、`wait_agent` 收口**承担。Team 行（`dsh-agent-team` /
+# `dsh-tool-agent-team`）不是默认挂载项，替代路径见 README「并行编排」。
 - id: delegation
   name: cordis:group
   group: true
@@ -475,8 +478,8 @@
 #
 # 后果不是「LSP 不可用」，是**会话起不来**——注册表把 mount 判为失败，整套预设
 # 全部回滚。1.0.0 正是把这三行平铺在顶层发出去的，本机升级当天就撞上了
-# （2026-12-08，见 CHANGELOG v1.0.1）。同文件里 `compaction`、`planning`、
-# `workflow` 三个组早就是这个形状，原因完全相同。
+# （2026-12-08，见 CHANGELOG v1.0.1）。同文件里 `compaction`、`planning` 两个组早就是
+# 这个形状，原因完全相同。
 #
 # 消费者必须留在**同一个 realm 内**：`ctx.lsp` 按 realm 解析，组外的 `tool-lsp`
 # 看不到组内的 provider，会以「没有 provider」的形式静默降级。
@@ -571,7 +574,11 @@
 # 0.3.0-rc.5 及以前的 `workflow-ptc` / `tool-workflow` 两行随 dsh 0.4.0 一起移除：
 # 这两个包在 npm 上没有 0.4.x 发布（next 标签停在 0.3.0-rc.5），0.4.0 的
 # upgrade guide 也在 v0.3.0-rc.3 明确「workflow 与 Ralph 工具被移除」。
-# 本预设不再声明任何 workflow 行；并行编排能力只保留单层委派（delegation 组）。
+# 本预设不声明任何 workflow 行，也不挂 Team 行：并行派工由 `delegation` 组的
+# `subagent` 在同一回合并发发起、`wait_agent` 收口（见 persona 规则与 README
+# 「并行编排」）；长线跨轮交给已内置的 Goal（`command-goal` + `tool-goal` 行）。
+# 确定性 JS 编排由自研 Cordis 插件用 `delivery: 'caller'` 启动 subagent 自编承担，
+# 不进本预设默认工具面。
 # 不要在 0.4.x 上把旧行加回来——旧包依赖的 API 在 0.4.0 已不存在。
 
 # ── prompt shape ────────────────────────────────────────────────────────────

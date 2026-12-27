@@ -2,6 +2,35 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.1.1
+
+**适配 0.4 后并行编排缺口修正：persona 补英文并行派工 / Goal 规则，README 写清替代路径；不加 Team，工具面零变动。**
+
+dsh 0.4.0 移除 workflow 引擎后，本预设只剩单层委派，模型不知道「独立子任务可以同回合并发派工」，
+也不知道「Goal 只给跨回合长期目标」。本版只补这一句规则与对应文档，不新增任何插件行。
+
+### 改动
+
+- `presets/qingyu/agent.cordis.yml`：persona `prefix` 末尾补 1 条英文 bullet（418 字符，persona
+  1,348 → 1,767）：独立子任务同回合多个 `subagent` 并发发起、`wait_agent` 收口、`send_message`
+  追加；`create_goal` / `update_goal` 只用于跨回合长期目标；不调用不存在的工具（折叠族走
+  `tool_activate`）。工具行**零增删**——`delegation`（`tool-subagent` / `tool-subagent-fork` /
+  `tool-subagent-control`）与 `command-goal` / `tool-goal` 原样保留，不加 `dsh-agent-team` /
+  `dsh-tool-agent-team`，不回流 `workflow-ptc` / `tool-workflow`。
+- `presets/qingyu/agent.cordis.yml`：清掉与 0.4 现状矛盾/重复的 workflow 旧注释（「deliberately
+  NOT part of this group」「`workflow` 三个组」等），改为指向 README「并行编排」与替代路径。
+- `README.md`：「并行编排」行改写为可操作替代指引（并发的 `subagent` + `wait_agent` 收口 /
+  已内置 Goal / Team 非默认、可选 / Cordis `delivery: 'caller'` 确定性编排）；persona 字符数
+  同步 1,348 → 1,767。
+- `package.json` / `VERSION` → 1.1.1（`engines.dsh` 与 peer 范围不变）。
+- 回归：`test/workflow-realm.test.mjs` 增断言——无 Team/workflow 行、goal 与 subagent 行仍在、
+  persona 含新规则且不声称 workflow 可用、README 含 Team 非默认措辞。
+
+### 验证
+
+- `node --test test/` → 见交付回执（pass 总数不少于 96）。
+- 本机 Linux 无 0.4.0-rc.1 桌面 profile，真机加载由主控合并后复核（本版不改工具面）。
+
 ## v1.1.0
 
 **适配 dsh 0.4.0-rc.1：移除已被 dsh 0.4 移除的 workflow 引擎行，兼容范围抬到 0.4。**
