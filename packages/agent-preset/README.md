@@ -17,7 +17,7 @@ shell 持久化跨命令保状态，高扇出工具族按需分页。
 
 | 机制 | 效果 |
 |---|---|
-| 编程专家人格 | 1,767 字符，只写模型默认**不会做对**的事：先读后写、先验证再宣称、最小正确改动、错误必须传播、结论要有工具输出支撑、独立子任务同回合并发派工 |
+| 编程专家人格 | 2,059 字符，只写模型默认**不会做对**的事：先读后写、先验证再宣称、最小正确改动、错误必须传播、结论要有工具输出支撑、独立子任务同回合并发派工、**防屎山（扩展现有代码、替换即删旧实现、无死代码、常量具名）** |
 | 原生工具呈现 | 默认 `native`：工具 schema 直接上线，**每次调用零包装**。`ptc` 仍可选，适合挂 MCP 后工具面扇出的部署 |
 | 持久化 shell | `dsh-terminal` + `dsh-tool-*-persistent` 组：状态跨命令保持，免去每条命令重进目录、重导环境变量。`timeoutMs=300000` |
 | 工具分页 | 匹配 `mcp__*` / `browser_*` / `task_board_*` / `team_*` / `squad*` / `ui_*` / `ssh_*` 七族前缀的工具默认不在会话可见面上，用 `tool_activate` 按需拉回（LRU 上限 3）。族没挂到就匹配不到，无副作用 |
@@ -141,7 +141,7 @@ dsh plugin --profile <profile> add file:/absolute/path/to/dsh-plugins/packages/a
 不依赖 dsh 进程的一层（回归测试，改判定逻辑必跑）：
 
 ```bash
-cd packages/agent-preset && node --test test/    # 100 项全绿，含双挂载判定与配置覆盖
+cd packages/agent-preset && node --test test/    # 102 项全绿，含双挂载判定与配置覆盖
 ```
 
 ```bash
@@ -459,7 +459,7 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
   对 `path.win32` 不是，`resolve()` / `join()` 于是拼出 cwd 前缀、`displayPath` 的前缀也拼出反斜杠。
   这是**测试与实现的路径契约不一致**，不是实现 bug（`lib/` 未改）。修法是让测试用同一套 `path`
   函数构造期望值（`resolve(tmpdir(), ...)`、`join(root, ...)`），断言口径随平台走而不是绕开断言。
-  现在 `node --test test/` 在两平台都是全绿（v1.0.6 / v1.0.7 时为 96 项，v1.1.1 起 100 项）。
+  现在 `node --test test/` 在两平台都是全绿（v1.0.6 / v1.0.7 时为 96 项，v1.1.1 起 100 项，v1.1.2 起 102 项）。
 
 
 ---

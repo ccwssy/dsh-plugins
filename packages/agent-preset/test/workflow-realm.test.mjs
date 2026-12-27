@@ -79,7 +79,26 @@ test('persona tells the model to run independent subtasks in parallel and keeps 
   assert.doesNotMatch(persona, /[\u4e00-\u9fff]/, 'the persona stays English')
 })
 
+test('persona pins the no-code-sprawl rule and stays English', () => {
+  assert.match(persona, /No code sprawl/)
+  assert.match(persona, /delete the old one/)
+  assert.match(persona, /dead code/)
+  assert.match(persona, /name constants/)
+  assert.doesNotMatch(persona, /[\u4e00-\u9fff]/, 'the persona stays English')
+})
+
 test('README states Team mode is not a default mount', () => {
   assert.match(readme, /`dsh-agent-team` \/ `dsh-tool-agent-team`）不是默认挂载项/)
   assert.match(readme, /可选协作增强/)
+})
+
+test('no-code-sprawl version keeps the tool surface and README persona row in sync', () => {
+  const teamOrWorkflow = pluginNames.filter(name => /dsh-(agent-team|tool-agent-team|workflow-ptc|tool-workflow)/.test(name))
+  assert.deepEqual(teamOrWorkflow, [], `no Team or workflow row may come back: ${JSON.stringify(teamOrWorkflow)}`)
+  const ids = collectIds(composition)
+  for (const id of ['command-goal', 'tool-goal', 'tool-subagent', 'tool-subagent-control', 'tool-subagent-fork']) {
+    assert.ok(ids.includes(id), `row ${id} must stay mounted`)
+  }
+  assert.match(readme, new RegExp(`${persona.length.toLocaleString('en-US')} 字符`))
+  assert.match(readme, /防屎山/)
 })

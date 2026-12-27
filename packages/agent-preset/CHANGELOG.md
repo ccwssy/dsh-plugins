@@ -2,6 +2,32 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.1.2
+
+**persona 补「No code sprawl」防屎山规则（英文 1 条 bullet），README 人格行同步；工具面零变动。**
+
+防止模型堆平行实现、新增层 / 文件 / 开关、留死代码与魔数。只加这一条英文 bullet，
+工具行、并行编排与 Goal 规则保持 1.1.1 原样。
+
+### 改动
+
+- `presets/qingyu/agent.cordis.yml`：persona `prefix` 8 条 bullet 之后追加 1 条英文 bullet
+  （291 字符，persona 1,767 → 2,059）：先扩展现有代码再加 helper / 层 / 文件 / 开关；
+  新机制必须在同一次改动里替换并删掉旧实现；不留死代码、注释掉的块、无用 import、调试残留；
+  常量具名代替散落字面量。工具行**零增删**——不加 Team，不回流 workflow，
+  `delegation` / `command-goal` / `tool-goal` 等行原样。
+- `README.md`：表格「编程专家人格」行更新字符数 1,767 → 2,059 并加入「防屎山」效果描述；
+  末尾回归测试项数与命令注释同步。
+- `package.json` / `VERSION` → 1.1.2（`engines.dsh` 与 peer 范围不变，`lib/` 不动）。
+- 回归：`test/workflow-realm.test.mjs` 增断言——persona 含防屎山关键片段（`No code sprawl` /
+  `delete the old one` / `dead code` / `name constants`）、仍无 Team 与 workflow 行、
+  goal / subagent 行仍在、persona 无中文字符。
+
+### 验证
+
+- `node --test test/` → tests 102 / pass 102 / fail 0。
+- 本机 Linux 无 0.4.0-rc.1 桌面 profile，真机加载由主控合并后复核（本版只改 persona 与文档）。
+
 ## v1.1.1
 
 **适配 0.4 后并行编排缺口修正：persona 补英文并行派工 / Goal 规则，README 写清替代路径；不加 Team，工具面零变动。**
