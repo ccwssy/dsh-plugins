@@ -38,7 +38,9 @@
     "CHANGELOG.md",
     "locale",
     "icon.svg",
-    "VERSION"
+    "VERSION",
+    "docs/overview.md",
+    "docs/overview.en.md"
   ],
   "dsh": {
     "bundle": {

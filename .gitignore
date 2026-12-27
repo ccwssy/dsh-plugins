@@ -21,6 +21,8 @@ docs/*
 !docs/README.md
 packages/*/docs/*
 !packages/*/docs/README.md
+!packages/*/docs/overview.md
+!packages/*/docs/overview.en.md
 
 # 运行产物
 log/

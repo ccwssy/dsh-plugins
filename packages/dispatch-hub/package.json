@@ -57,7 +57,9 @@
     "Makefile",
     "locale",
     "icon.svg",
-    "VERSION"
+    "VERSION",
+    "docs/overview.md",
+    "docs/overview.en.md"
   ],
   "keywords": [
     "dsh-plugin",

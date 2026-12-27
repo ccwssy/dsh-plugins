@@ -37,7 +37,9 @@
     "README.md",
     "CHANGELOG.md",
     "locale",
-    "icon.svg"
+    "icon.svg",
+    "docs/overview.md",
+    "docs/overview.en.md"
   ],
   "dsh": {
     "bundle": {
