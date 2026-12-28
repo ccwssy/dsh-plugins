@@ -3,6 +3,13 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)，版本号形如 `x.y.z`（不带 `v` 前缀）。
 「升级后维护」见 `README.md`。
 
+## [0.4.3] - 2026-12-28
+
+**文档同步：README 的 peerDependencies 说明更新到当前范围。**
+
+- `README.md` §7「升级后维护」：peer 范围从 `0.2.2-rc.5` 改为 `>=0.4.0-rc.1 <0.5.0`。
+- `package.json` / `VERSION` 0.4.2 → 0.4.3；无代码/配置改动。
+
 ## [0.4.2] - 2026-12-27
 
 **补 npm 仓库元数据：`repository.directory` 指向本 monorepo 子目录，支持按包名 tag 查更新；无代码变动。**

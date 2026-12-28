@@ -7,6 +7,6 @@ The single dispatch-chain service plugin on the dsh host side: runs tasks submit
 - **Approvals**: `/approvals` round-trip with timeout fallback and 409 semantics.
 - **Event push**: key session events are forwarded to the bridge's `/internal/event`.
 - **Web UI**: a sidebar "Restart DSH" button with a confirmation step.
-- **Compatibility**: dsh `>=0.2.2-rc.5 <0.4.0`.
+- **Compatibility**: dsh `>=0.4.0-rc.1 <0.5.0`.
 
 Full endpoints, configuration and examples: see [README](../README.md).

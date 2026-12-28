@@ -1,3 +1,10 @@
+## 1.1.3
+
+**文档同步：概述页与 README 的兼容范围从 `>=0.2.2-rc.5 <0.4.0` 改为 `>=0.4.0-rc.1 <0.5.0`。**
+
+- `docs/overview.md` / `overview.en.md`、`README.md` / `README.en.md`：兼容范围改 `>=0.4.0-rc.1 <0.5.0`；版本表补 `0.4.0-rc.1` 行（历史读取走 `session/events`）。
+- `package.json` / `VERSION` 1.1.2 → 1.1.3；`test/identity.test.mjs` 版本断言同步；无代码/配置改动。
+
 ## 1.1.2
 
 **补 npm 仓库元数据：`repository.directory` 指向本 monorepo 子目录，支持按包名 tag 查更新；无代码变动。**

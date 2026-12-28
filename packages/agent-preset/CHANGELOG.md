@@ -2,6 +2,13 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.1.7
+
+**概述页文档同步：补齐 1.1.4–1.1.6 的能力并修顺描述。**
+
+- `docs/overview.md` / `docs/overview.en.md`：新增「会话搜索」「交互式终端」「后台作业唤醒上限」三条（`tool-session-query`、`tool-terminal`、`tool-jobs` 的 `maxConsecutiveWakes: 1`）。
+- 无代码/配置改动；`package.json` / `VERSION` 1.1.6 → 1.1.7；`test/terminal-realm.test.mjs` 版本断言同步。
+
 ## v1.1.6
 
 **青羽预设的 `tool-jobs` 行加上 `maxConsecutiveWakes: 1`：唤醒上限只作用于青羽会话。**

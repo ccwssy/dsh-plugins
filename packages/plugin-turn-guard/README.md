@@ -194,8 +194,8 @@ dsh: turn-guard: [dry-run] 本应已耗尽续跑额度（why=max-resume-reached,
 
 ## 7. 升级后维护
 
-`package.json` 的 `peerDependencies` 钉的是 `0.2.2-rc.5`。dsh 升到 rc.6 时
-pnpm 可能报 peer 版本不匹配警告——此时只需把版本号跟着改（或放宽成 `>=0.2.2`），
+`package.json` 的 `peerDependencies` 钉的是 `>=0.4.0-rc.1 <0.5.0`。dsh 升到 0.5 时
+pnpm 可能报 peer 版本不匹配警告——此时只需把版本号跟着改（或放宽成 `>=0.4.0`），
 **不需要改任何代码**。
 
 本插件运行时不 import 任何 `@deepseek-ai/*` 包（配置校验用手写的 Standard Schema，

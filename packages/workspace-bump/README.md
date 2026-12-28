@@ -50,7 +50,7 @@ dsh plugin --profile web add 'github:ccwssy/dsh-plugins#path:/packages/workspace
 
 | 项 | 范围 |
 |---|---|
-| dsh | `>=0.3.0-rc.2 <0.4.0`（`engines.dsh` 顶层声明，实测于 0.3.0-rc.2 的 API 源码） |
+| dsh | `>=0.4.0-rc.1 <0.5.0`（`engines.dsh` 顶层声明，实测于 0.4.0-rc.1 的 API 源码） |
 | Node | `>=20`（本包只含浏览器侧代码 + 空 Host 壳） |
 | 依赖的 Client 服务 | `sessions`（`@deepseek-ai/dsh-api-session-controller/client`）、`workspaces`（`@deepseek-ai/dsh-api-workspace-controller/client`）、`uiWorkspace`（`@deepseek-ai/dsh-client-ui-workspace/client`） |
 
