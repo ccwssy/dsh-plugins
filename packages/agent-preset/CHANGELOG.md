@@ -2,6 +2,26 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.1.5
+
+**青羽预设接入 `@deepseek-ai/dsh-tool-terminal`：新增 6 个 `terminal_*` 交互式终端工具（与持久化 shell 同 `isolate.terminals` realm），`terminal_send(run_in_background)` 成为本预设首个后台作业生产者，接回既有 `tool-jobs` 行。**
+
+- `presets/qingyu/agent.cordis.yml`：在 `persistent-shell` 组（`isolate.terminals: true`）末尾新增 `tool-terminal` 行（`@deepseek-ai/dsh-tool-terminal`，无 `config`、无 `disabled`，用上游默认 `enableRunInBackground: true` / `maxResultBytes: 262144`），实现 6 个工具：`terminal_open` / `terminal_send` / `terminal_read` / `terminal_signal` / `terminal_close` / `terminal_list`。
+
+  为什么必须进 `persistent-shell` 组：`dsh-tool-terminal` 注入 `terminals` 服务；`ctx.terminals` 按 realm 解析，顶层平铺会被 preset registry 以 `Preset services require isolate realms` 拒挂整棵预设（与 `lsp-stack` 同一条教训）。
+
+  后台路径：`terminal_send(run_in_background: true)` 返回的 job id 落 `ctx.jobs`，由已在的顶层 `tool-jobs` 行（`job_output` / `job_kill`）消费。该行与 `bash`（`dsh-tool-bash-persistent`）**零改动**。
+
+  未加 `maxConsecutiveWakes` 护栏：`tool-jobs` 行仍无 `config`；该护栏影响跨全部预设的唤醒策略，不在本单范围（已记入主控遗留，单独一单裁决）。
+
+- `presets/qingyu/prompt.mjs`：allowlist 新增常量 `PTY_SECTION_NAME = 'tool:pty'`（`@deepseek-ai/dsh-tool-terminal` 注册的终端使用引导；段名是 `tool:pty` 而非 `tool:terminal`）。白名单式过滤，不加则 6 个工具带引导段被丢弃；没有挂该行时是空转。
+
+- `README.md`：工具面表格新增「交互式终端」行；「已知限制」新增能力边界条目——交互由模型分步 `terminal_send` / `terminal_read` 驱动（不依赖人喂 stdin，无人值守优先非交互参数）、**不支持 TUI / 按键序列**（上游 `terminalType` 为 dumb 形态：无方向键、功能键、BEL、resize、auto-start）、**不做 GUI / 桌面自动化**；prompt allowlist 说明与回归测试项数同步；历史实测表原样未动。
+
+- `package.json` / `VERSION` 1.1.4 → 1.1.5（`engines.dsh` 与 peer 范围不变，`lib/` 与 persona 不动；无新增依赖、无新增 config 键、`paging` 折叠清单不动）。
+
+- 回归：`node --test test/` → tests 106 / pass 106 / fail 0（新增 `test/terminal-realm.test.mjs` 4 项：realm 归位、`tool:pty` 保段、`tool-jobs` 行、版本与文档一致）。
+
 ## v1.1.4
 
 **工具面新增 `tool-session-query`（dsh 0.4 会话全文搜索实验性只读工具），挂载前提是 profile bundles 含 `@deepseek-ai/dsh-experimental-session-search`。**

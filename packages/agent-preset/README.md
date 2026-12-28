@@ -20,6 +20,7 @@ shell 持久化跨命令保状态，高扇出工具族按需分页。
 | 编程专家人格 | 2,059 字符，只写模型默认**不会做对**的事：先读后写、先验证再宣称、最小正确改动、错误必须传播、结论要有工具输出支撑、独立子任务同回合并发派工、**防屎山（扩展现有代码、替换即删旧实现、无死代码、常量具名）** |
 | 原生工具呈现 | 默认 `native`：工具 schema 直接上线，**每次调用零包装**。`ptc` 仍可选，适合挂 MCP 后工具面扇出的部署 |
 | 持久化 shell | `dsh-terminal` + `dsh-tool-*-persistent` 组：状态跨命令保持，免去每条命令重进目录、重导环境变量。`timeoutMs=300000` |
+| **交互式终端** | 自己声明 `tool-terminal` 行（`@deepseek-ai/dsh-tool-terminal`，在 `persistent-shell` 组内、同 `isolate.terminals` realm）：6 个 `terminal_*` 工具——`terminal_open` / `terminal_send` / `terminal_read` / `terminal_signal` / `terminal_close` / `terminal_list`，跨调用保持状态的 PTY 会话（REPL、命令式调试器、交互式确认）。`terminal_send(run_in_background: true)` 返回 job id，由 `tool-jobs` 行的 `job_output` / `job_kill` 消费。`terminal_open` 的 `type` 传已注册后端名，通常 `shell`（win 上 `terminal-pwsh` 行同样注册为 `shell`） |
 | 工具分页 | 匹配 `mcp__*` / `browser_*` / `task_board_*` / `team_*` / `squad*` / `ui_*` / `ssh_*` 七族前缀的工具默认不在会话可见面上，用 `tool_activate` 按需拉回（LRU 上限 3）。族没挂到就匹配不到，无副作用 |
 | 成本折叠 | 把 5 个「定义重、与编码主路径无关」的工具折进分页（`a2a` / `misc` 两个 namespace）。**派工编排族已常驻**，见下文 |
 | **精确代码导航** | `lsp` 工具：`goToDefinition` / `findReferences` / `goToImplementation` / `hover`。grep 猜不准的符号关系（同名、同前缀、字符串里出现的名字）由语言服务器给真位置。三个行：`dsh-lsp`（接缝）+ `dsh-lsp-stdio`（provider）+ `dsh-tool-lsp`（工具） |
@@ -142,7 +143,7 @@ dsh plugin --profile <profile> add file:/absolute/path/to/dsh-plugins/packages/a
 不依赖 dsh 进程的一层（回归测试，改判定逻辑必跑）：
 
 ```bash
-cd packages/agent-preset && node --test test/    # 102 项全绿，含双挂载判定与配置覆盖
+cd packages/agent-preset && node --test test/    # 106 项全绿，含双挂载判定与配置覆盖
 ```
 
 ```bash
@@ -363,10 +364,12 @@ cp presets/qingyu/local/AGENTS.md "$DSH_HOME/qingyu/AGENTS.md"
 | `prompt` | `includeWorkspaceLine` | `true` | 是否在 persona 末尾追加「Your working directory is …」 |
 
 `prompt.mjs` 按 **allowlist** 过滤系统提示段，只保留：persona、plan 模式 `plan:policy`
-（受上面开关）、PTC 传输段（仅 wire 带 `run_code` 时）、`tool:lsp`、以及宿主
+（受上面开关）、PTC 传输段（仅 wire 带 `run_code` 时）、`tool:lsp`、宿主
 `@deepseek-ai/dsh-timeline` 的 `timeline:planning` 段（任务树更新时机的指引；无 timeline 的
-profile 上不存在，无副作用）。其它 section 一律丢弃。timeline 的 `timeline:state` /
-`timeline:maintenance` 是 runtime context（不是 section），不经过这个过滤。
+profile 上不存在，无副作用），以及 `tool:pty`（`@deepseek-ai/dsh-tool-terminal` 注册的终端
+使用引导；名字是 `tool:pty` 而非 `tool:terminal`，没挂该行时是空转）。其它 section 一律丢弃。
+timeline 的 `timeline:state` / `timeline:maintenance` 是 runtime context（不是 section），
+不经过这个过滤。
 
 ---
 
@@ -455,12 +458,17 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
   `typescript-language-server` 找不到它就会拒绝启动。
 - **持久化 shell 是有状态的**：一条命令把 shell 弄死（`exit`、前台死循环、把 PTY 关了）
   会污染同一会话的后续命令。长跑、服务、构建用后台作业，不要在持久 shell 里前台等。
+- **交互式终端的能力边界**（v1.1.5）：交互由模型自己分步 `terminal_send` / `terminal_read`
+  驱动（REPL、命令式调试器、`y/N` 确认），**不依赖人喂 stdin**；无人值守任务优先用非交互参数
+  （`-y` / `--non-interactive` / `PAGER=cat` / `ssh` key / `sudo -n`）。
+  **不支持 TUI / 按键序列**：上游 `terminalType` 是 dumb 形态，没有方向键、功能键、BEL、
+  resize、auto-start。**不做 GUI / 桌面自动化**（无鼠标、窗口、截图）。
 - ~~`test/preset-instructions.test.mjs` 有 3 项既有失败~~ **已修复（v1.0.0）**：
   根因是测试用 POSIX 风格假路径（`/srv/harness`、`/srv/own.md`）—— 对 `path.posix` 是绝对路径，
   对 `path.win32` 不是，`resolve()` / `join()` 于是拼出 cwd 前缀、`displayPath` 的前缀也拼出反斜杠。
   这是**测试与实现的路径契约不一致**，不是实现 bug（`lib/` 未改）。修法是让测试用同一套 `path`
   函数构造期望值（`resolve(tmpdir(), ...)`、`join(root, ...)`），断言口径随平台走而不是绕开断言。
-  现在 `node --test test/` 在两平台都是全绿（v1.0.6 / v1.0.7 时为 96 项，v1.1.1 起 100 项，v1.1.2 起 102 项）。
+  现在 `node --test test/` 在两平台都是全绿（v1.0.6 / v1.0.7 时为 96 项，v1.1.1 起 100 项，v1.1.2 起 102 项，v1.1.5 起 106 项）。
 
 
 ---

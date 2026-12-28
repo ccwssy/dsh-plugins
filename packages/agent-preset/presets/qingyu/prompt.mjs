@@ -99,6 +99,19 @@ export const LSP_SECTION_NAME = 'tool:lsp'
 export const TIMELINE_SECTION_NAME = 'timeline:planning'
 
 /**
+ * Section owned by `@deepseek-ai/dsh-tool-terminal`: the English usage guidance
+ * for the six `terminal_*` tools. The name is `tool:pty`, NOT `tool:terminal` —
+ * it is what the package registers its section under
+ * (`dsh-tool-terminal/src/index.ts`, `name: 'tool:pty'`).
+ *
+ * It MUST be on this allowlist for the same reason `tool:lsp` is: the filter is
+ * a whitelist, so a missing name ships the tools with their guidance paragraph
+ * silently dropped. Naming it is inert when the preset does not mount that row,
+ * because a section that was never registered is never filtered in.
+ */
+export const PTY_SECTION_NAME = 'tool:pty'
+
+/**
  * Prepended to the rendered workspace directory line.
  *
  * English, like every other string that reaches the model. A mixed-language
@@ -155,6 +168,7 @@ export function narrowSections(assembled, agent, options) {
     ...(carriesRunCode ? PTC_SECTION_NAMES : []),
     LSP_SECTION_NAME,
     TIMELINE_SECTION_NAME,
+    PTY_SECTION_NAME,
   ])
   const sections = assembled.sections.filter(section => keep.has(section?.name))
   if (sections.length === 0) return undefined

@@ -160,6 +160,18 @@
 # One dialect per platform, `!!js`-gated at parse time so neither profile
 # carries a dead mount. The pwsh rows are the same package with
 # `shellDialect: pwsh`, not a separate one.
+#
+# `tool-terminal` (the last member) is the six model-facing `terminal_*` tools.
+# It sits INSIDE this group for the same reason the LSP rows sit inside their
+# realm: the package injects `terminals`, a service resolved PER REALM, so a
+# row outside the `isolate.terminals` realm cannot see `ctx.terminals` — and a
+# provider outside a realm is rejected outright by the preset registry (see the
+# `lsp-stack` note below). Its `terminal_send(run_in_background)` path returns a
+# job id from `ctx.jobs`, which the top-level `tool-jobs` row collects through
+# `job_output` / `job_kill`; this is the preset's first job producer.
+# No `config` and no `disabled`: the package defaults (`enableRunInBackground:
+# true`, `maxResultBytes: 262144`) are what this preset wants, and the row works
+# on both platforms.
 - id: persistent-shell
   name: cordis:group
   group: true
@@ -193,6 +205,9 @@
       disabled: !!js process.platform !== 'win32'
       config:
         timeoutMs: 300000
+
+    - id: tool-terminal
+      name: '@deepseek-ai/dsh-tool-terminal'
 
 # ── filesystem tools ────────────────────────────────────────────────────────
 
