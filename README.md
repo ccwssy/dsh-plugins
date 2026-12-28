@@ -10,10 +10,10 @@ DeepSeek Harness（dsh）**自研插件**的 monorepo。所有包都是 dsh 生�
 
 | 包 | 插件名 | 版本 | 定位 | 安装到 |
 |---|---|---|---|---|
-| `packages/agent-preset` | `dsh-agent-preset-qingyu`（青羽模式） | 1.0.5 | Agent 预设：极简 persona + 会话级工具呈现（`ptc` 单工具面）+ `mcp__*` 分页，为长任务与派工压静态上下文 | 任意 profile；`headless` 需额外两步（见包内 README） |
-| `packages/plugin-turn-guard` | `dsh-guard-turn-complete`（完工守卫） | 0.2.1 | 堵假完成：turn 即将判 completed 但最后一步无 `tool call` 时注入续跑消息 | `~/.dsh/profiles/{headless,web}` |
-| `packages/dispatch-hub` | `dsh-dispatch-hub`（派工枢纽） | 1.0.0 | 宿主侧派工链唯一服务插件：`/x/headless` 入站派工面 + 实例登记（`dispatch-hub-instances`）+ 独立 A2A 监听（默认 19912，`/a2a` 与审批面 `/approvals` 同端口）+ `a2a_call` 出站 + 会话事件外推（`/internal/event`）+ cancel 与凭据 | `~/.dsh/profiles/web` |
-| `packages/workspace-bump` | `dsh-workspace-bump`（工作区自动置顶） | 0.1.0 | Web 侧边栏：有新会话的工作区自动移到工作区列表最顶端并打开该新会话；多工作区按新会话时间最新在前 | `~/.dsh/profiles/web`（只对 Web UI 有意义） |
+| `packages/agent-preset` | `dsh-agent-preset-qingyu`（青羽模式） | **1.1.7** | Agent 预设「青羽模式」：原生工具面（`ptc` 可选）+ 持久化 shell + 高扇出工具分页；1.1.x 起含交互式终端 `terminal_*`、会话搜索与后台作业唤醒上限 | 任意 profile；`headless` 需额外两步（见包内 README） |
+| `packages/plugin-turn-guard` | `dsh-guard-turn-complete`（完工守卫） | **0.4.3** | 堵假完成：turn 即将判 completed 但最后一步无 `tool call` 时注入续跑消息 | `~/.dsh/profiles/{headless,web}` |
+| `packages/dispatch-hub` | `dsh-dispatch-hub`（派工枢纽） | **1.1.3** | 宿主侧派工链唯一服务插件：`/x/headless` 入站派工面 + 实例登记（`dispatch-hub-instances`）+ 独立 A2A 监听（默认 19912，`/a2a` 与审批面 `/approvals` 同端口）+ `a2a_call` 出站 + 会话事件外推（`/internal/event`）+ cancel 与凭据 | `~/.dsh/profiles/web` |
+| `packages/workspace-bump` | `dsh-workspace-bump`（工作区自动置顶） | **0.1.3** | Web 侧边栏：有新会话的工作区自动移到工作区列表最顶端并打开该新会话；多工作区按新会话时间最新在前 | `~/.dsh/profiles/web`（只对 Web UI 有意义） |
 
 `dsh-dispatch-hub` 1.0.0（breaking）把原 `dsh-web-submit` 0.9.7 与 `dsh-approval-rt` 0.3.4
 合并改名（`packages/web-submit` → `packages/dispatch-hub`，`packages/approval-rt` 已删除）。
