@@ -45,8 +45,12 @@
 | `POST` | `/x/headless/restart` | 交给托管方重启(换通道/换插件版本用)。**有任务在跑时 `409` 拒绝;无托管方同样 `409`**。成功 `202`,body 带 `mode`(`systemd` / `desktop`)与 `portMayChange`:Linux 走 `process.exit(75)` 触发 `Restart=on-failure`;Windows 桌面版由分离的 PowerShell 助手整壳重启,端口会变 |
 | `GET` | `/x/headless/history?sessionId=...&max=...` | 轮询器看到的**原始**记录(`{ok,sessionId,count,hasMore,maxTurn,turns[],records[]}`),每条只留 `type` / `seq` / `turn` / `step` / `reason`。`/status` 是映射后的投影,会丢掉字段;排障「turn 明明结束了但解析不出来」时用它。`max` 默认 400、上限 2000 |
 
-仅接受回环请求:`Host` 头不是回环地址(`127.0.0.1` / `localhost`)时一律返回 403。
-这里只做回环校验、不额外鉴权(面向本机 CLI);插件内部调用 `/api` 所需的签名 Cookie 由插件自己换取,见下节。
+Host 闸:只接受 dsh 部署接纳的 authority —— 回环(`127.0.0.1` / `localhost` / `[::1]`)、
+dsh 监听绑定地址(`--host`)、或 `--trusted-host` 配置的 `trustedHosts`(运行时从 dsh 的
+`connection` 服务读,不写死任何主机名);其余 `Host` 一律 403。反向代理保留浏览器原始
+`Host`(如 nginx `proxy_set_header Host $http_host`)即可让远程会话正常访问 `/x` ——
+否则 Web UI 每 5 秒的 `/x/headless/health` 探活会误报「dsh 离线」。
+这里只做 Host 校验、不额外鉴权(面向本机 CLI 与 dsh 已认证的远程会话);插件内部调用 `/api` 所需的签名 Cookie 由插件自己换取,见下节。
 
 ## 与 harness 的通信方式
 
@@ -457,7 +461,7 @@ curl -s -X POST http://127.0.0.1:19912/a2a \
   根本不在路由表里。
 - **鉴权是 Bearer token,不是 Host 头。** `/a2a` 这个 JSON-RPC 端点无 token /
   错 token 一律 `401 {"ok":false,"error":"unauthorized"}`。因为 token 已承担
-  访问控制,该监听内部把 `a2a.js` 的 `isLoopbackHost` 换成恒真(源文件未改动),
+  访问控制,该监听内部把 `a2a.js` 的 `isTrustedHost` 换成恒真(源文件未改动),
   否则跨机请求会在 `a2a.js` 里被判 `403`。
 - **`/a2a/health` 不需要 token。** 它是存活探针：监控要先能问「监听还活着吗」，
   而答案只有 `{ok, plugin, listen, prefix, version}`——没有 sessionId、没有

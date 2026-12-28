@@ -12,8 +12,11 @@
  *
  * @author 小鱼
  */
-import { request } from "node:http";
-import { readBody, sendJson } from "./index.js";
+import { createServer, request } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Config, apply, readBody, sendJson } from "./index.js";
 
 /**
  * One test runner for every suite here.
@@ -86,7 +89,7 @@ export function fakeA2ADeps() {
     ensureWorkspace: async () => void 0,
     attachSession: async () => {},
     setSessionPermission: async () => {},
-    isLoopbackHost: () => true,
+    isTrustedHost: () => true,
     readBody,
     sendJson,
   };
@@ -150,4 +153,135 @@ export async function waitBound(server, timeoutMs = 5000) {
     await new Promise((r) => setTimeout(r, 10));
   }
   throw new Error("listener did not bind within " + timeoutMs + "ms");
+}
+
+/**
+ * 一台假 dsh 宿主 + 在这个进程里 `apply()` 一次真插件。
+ *
+ * 同一端口既答插件登记的路由（`/x`、`/a2a` …），也答 `/api` 面（`options.api`）。
+ * `apply()` 走真代码：Host 闸、伪造闸、路由分派都在请求路径上，所以这层测的是
+ * 接线而不是判据函数本身。
+ *
+ * `options.connection` 是 `ctx.get("connection")` 的返回值 —— 宿主信任来源就
+ * 从那里读（`trustedHosts`）；`options.webServer` 覆盖假 webServer 的字段
+ * （`host` / `protocol`）。其余转给 `ctx.get()` 的名字一律 undefined，只有
+ * `tools` 给最小桩：`apply()` 注册 `a2a_call` 工具时才用得到它。
+ *
+ * @param options.api - `(req, res, body, state) => void`；省略时 `/api/*` 一律 404。
+ * @param options.connection - mock connection 服务。
+ * @param options.webServer - 假 webServer 的额外字段（host / protocol）。
+ * @param options.config - Config 覆写字段。
+ * @returns `{port, state, routes, close}`；`state` 含 `hits` / `apiPaths` / `routes`。
+ */
+export async function mountPlugin(options = {}) {
+  const state = { hits: 0, apiPaths: [], routes: [] };
+
+  function findRoute(pathname) {
+    let best;
+    for (const route of state.routes) {
+      const hit =
+        route.kind === "exact"
+          ? pathname === route.path
+          : pathname === route.path || pathname.startsWith(route.path.replace(/\/+$/, "") + "/");
+      if (hit && (best === void 0 || route.path.length > best.path.length)) best = route;
+    }
+    return best;
+  }
+
+  const server = createServer(async (req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (pathname.startsWith("/api/")) {
+      state.hits += 1;
+      state.apiPaths.push(pathname);
+      if (typeof options.api !== "function") {
+        res.writeHead(404, { "content-type": "application/json" }).end('{"error":"not found"}');
+        return;
+      }
+      let body = {};
+      try {
+        body = await readBody(req, 1 << 20);
+      } catch {
+        body = {};
+      }
+      options.api(req, res, body, state);
+      return;
+    }
+    const route = findRoute(pathname);
+    if (route === void 0) {
+      res.writeHead(404).end();
+      return;
+    }
+    route.handler(req, res);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+
+  const disposers = [];
+  const ctx = {
+    webServer: {
+      ...(options.webServer ?? {}),
+      port,
+      protocol: options.webServer?.protocol ?? "http:",
+      register(route) {
+        state.routes.push(route);
+        return () => {
+          const at = state.routes.indexOf(route);
+          if (at >= 0) state.routes.splice(at, 1);
+        };
+      },
+    },
+    effect(fn) {
+      const disposer = fn();
+      if (typeof disposer === "function") disposers.push(disposer);
+      return () => {};
+    },
+    get(name) {
+      if (name === "connection") return options.connection;
+      if (name === "tools") return { register: () => () => {} };
+      return void 0;
+    },
+    on() {
+      return () => {};
+    },
+    provide() {},
+  };
+
+  const config = new Config({
+    a2aEnabled: false,
+    a2aListenPort: 0,
+    publishInstance: false,
+    approval: { enabled: false },
+    eventPush: { enabled: false },
+    ...(options.config ?? {}),
+  });
+
+  const savedWarn = console.warn;
+  const previousHome = process.env.DSH_HOME;
+  const tempHome = mkdtempSync(join(tmpdir(), "dispatch-hub-mount-"));
+  process.env.DSH_HOME = tempHome;
+  console.warn = () => {};
+  try {
+    await apply(ctx, config);
+  } finally {
+    console.warn = savedWarn;
+  }
+
+  return {
+    port,
+    state,
+    routes: state.routes,
+    async close() {
+      for (const disposer of disposers) {
+        try {
+          await disposer();
+        } catch {
+          // teardown races are not the判据
+        }
+      }
+      await new Promise((resolve) => server.close(resolve));
+      if (previousHome === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = previousHome;
+      rmSync(tempHome, { recursive: true, force: true });
+    },
+  };
 }

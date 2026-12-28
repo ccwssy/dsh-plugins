@@ -1,3 +1,13 @@
+## 1.1.4
+
+**Host 闸：接受 dsh 部署已接纳的可信 authority（回环 / 监听绑定地址 / `--trusted-host` 的 trustedHosts）；非可信 Host 仍 403。修 dsh 0.4 远程连接（nginx 保留原始 Host）下 `/x` 面全 403、Web UI 误报「dsh 离线」。**
+
+- `security-gates.js`：新增 `createHostGate()` / `hostGateFromContext()` —— Host 围栏与 dsh 0.4 `dsh-client-connection` 的 `isTrustedApiRequest` 同口径（loopback hostname、`trustedHosts` 条目按 host / 精确 host:port 匹配、`webServer.host` 绑定地址）；`guardStateChangingRequest(headers, method, isTrustedHost)` 的 `Origin` 判定改用同一围栏（跨站 `Origin` / `Sec-Fetch-Site` 仍 403、POST/PUT/PATCH 非 JSON 仍 415）。
+- `index.js`：`/x` 前缀 handler 的 Host 闸从只认 `isLoopbackHost` 改为 `hostGateFromContext(ctx)`（读 `ctx.get("connection").trustedHosts` 与 `webServer.host/protocol`；无 `connection` 服务时回落只认回环）；`rejectForeignRequest(req, isTrustedHost)` 透传同一判据。
+- `lib/a2a-mount.js` / `a2a.js`：`/a2a` host 面的 Host 闸改为 `deps.isTrustedHost`（同一份 `hostGateFromContext`）；独立 19912 监听仍传 `() => true`（行为不变）。
+- 测试：新增 `test/xhost.test.mjs`（X1–X6：可信 Host 200、非可信 403、loopback 回归、跨站仍拒、非 JSON 415、`/x` 与 `/a2a` host 面同判、独立监听不变）；`helpers.mjs` 抽出 `mountPlugin()` 假宿主供 `cancel-endpoint` 与本套复用；`test/identity.test.mjs` 版本断言同步 1.1.4。
+- 文档：`README.md` / `README.en.md` Host 闸说明改为可信 authority 口径；`package.json` / `VERSION` 1.1.3 → 1.1.4。
+
 ## 1.1.3
 
 **文档同步：概述页与 README 的兼容范围从 `>=0.2.2-rc.5 <0.4.0` 改为 `>=0.4.0-rc.1 <0.5.0`。**

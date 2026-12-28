@@ -53,10 +53,15 @@ The sections below cover endpoints → install → usage in that order.
 | `POST` | `/x/headless/restart` | Hand the process back to its supervisor (new transport, new plugin version). **Refused with `409` while a task is running, and when nothing supervises the process**; on success it answers `202` with `mode` (`systemd` / `desktop`) and `portMayChange`. Linux exits `75` to trip `Restart=on-failure`; the Windows Desktop is relaunched whole by a detached PowerShell helper, so its port changes |
 | `GET` | `/x/headless/history?sessionId=...&max=...` | The **raw** records the turn poller sees (`{ok,sessionId,count,hasMore,maxTurn,turns[],records[]}`), each reduced to `type` / `seq` / `turn` / `step` / `reason`. `/status` is a mapped projection that drops fields; use this when "the turn ended but we cannot parse it". `max` defaults to 400, cap 2000 |
 
-Loopback requests only: every endpoint is refused unless the `Host` header is a
-loopback authority (`127.0.0.1` / `localhost`). That is a loopback check, not an
-additional credential — the endpoints serve a local CLI, and the signed cookie
-the plugin needs for `/api` is minted by the plugin itself (next section).
+Trusted hosts only: every endpoint is refused (403) unless the `Host` header names an
+authority the dsh deployment accepts — loopback (`127.0.0.1` / `localhost` / `[::1]`),
+the listener's bind address (`--host`), or an authority configured with `--trusted-host`
+(`trustedHosts`, read at runtime from dsh's `connection` service; no hostname is hard-coded).
+A reverse proxy that preserves the browser's `Host` (nginx `proxy_set_header Host
+$http_host`) therefore reaches `/x` from a remote session; without that, the Web UI's
+5-second `/x/headless/health` probe reports "dsh offline".
+That is a Host check, not an additional credential — the signed cookie the plugin needs for
+`/api` is minted by the plugin itself (next section).
 
 ## How it talks to the harness
 

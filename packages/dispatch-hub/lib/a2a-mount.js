@@ -16,7 +16,7 @@ import { mountA2A } from "../a2a.js";
 import { startA2AServer } from "../a2a-server.js";
 import { registerA2ATool } from "../a2a-tool.js";
 import { APPROVALS_SERVICE_NAME, createApprovalsHost } from "../approvals-host.js";
-import { isLoopbackHost } from "../security-gates.js";
+import { hostGateFromContext } from "../security-gates.js";
 
 /**
  * One dependency set for every A2A surface.
@@ -43,7 +43,7 @@ export function createA2ADeps(options) {
     ensureWorkspace: sessionOps.ensureWorkspace,
     attachSession: sessionOps.attachSession,
     setSessionPermission: sessionOps.setSessionPermission,
-    isLoopbackHost,
+    isTrustedHost: (host) => hostGateFromContext(ctx)(host),
     readBody: options.io.readBody,
     sendJson: options.io.sendJson,
     pollIntervalMs: config.pollIntervalMs,

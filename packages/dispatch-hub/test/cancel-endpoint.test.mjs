@@ -25,105 +25,27 @@
  * @author 小鱼
  */
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { Config, apply, readBody } from "../index.js";
-import { createRunner } from "../helpers.mjs";
+import { createRunner, mountPlugin } from "../helpers.mjs";
 
 const { t, finish } = createRunner();
 
 /**
- * 一台假 dsh 宿主：同一个端口上既答插件的 `/x` 面，也答插件的 `/api` 面。
+ * One live plugin instance bound to a fake harness, torn down on exit.
  *
- * 为什么必须同端口：`apply()` 用 `ctx.webServer.port` 拼 `/api` 的地址，
- * 分两个端口就等于放过「插件打不到自己宿主」这个最要命的接错线形态。
+ * 假宿主本体在 helpers.mjs（`mountPlugin`）：同一端口既答插件登记的路由，也答
+ * `/api` 面 —— `apply()` 用 `ctx.webServer.port` 拼 `/api` 地址，分两个端口
+ * 就等于放过「插件打不到自己宿主」这个最要命的接错线形态。
  *
  * @param behaviour - 处理 `/api/*` 的回调：`(req, res, body) => void`。
- * @returns `{ port, hits, plugin, close }`，`plugin` 在 apply 之后填 handler。
  */
-async function fakeHarness(behaviour) {
-  const state = { plugin: void 0, hits: 0, apiPaths: [] };
-  const server = createServer(async (req, res) => {
-    const path = new URL(req.url, "http://127.0.0.1").pathname;
-    if (path.startsWith("/api/")) {
-      state.hits += 1;
-      state.apiPaths.push(path);
-      let body = {};
-      try {
-        body = await readBody(req, 1 << 20);
-      } catch {
-        body = {};
-      }
-      behaviour(req, res, body, state);
-      return;
-    }
-    if (state.plugin === void 0) {
-      res.writeHead(500).end();
-      return;
-    }
-    state.plugin(req, res);
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return {
-    port: server.address().port,
-    state,
-    close: () => new Promise((resolve) => server.close(resolve)),
-  };
-}
-
-/** One live plugin instance bound to a fake harness, torn down on exit. */
 async function mount(behaviour, options = {}) {
-  const harness = await fakeHarness(behaviour);
-  const routes = [];
-  const disposers = [];
-  const ctx = {
-    webServer: {
-      port: harness.port,
-      protocol: "http:",
-      register(route) {
-        routes.push(route);
-        return () => {};
-      },
-    },
-    effect(fn) {
-      const disposer = fn();
-      if (typeof disposer === "function") disposers.push(disposer);
-      return () => {};
-    },
-    get(name) {
-      if (options.connection !== void 0 && name === "connection") return options.connection;
-      if (name === "tools") return { register: () => () => {} };
-      return void 0;
-    },
-    on() {
-      return () => {};
-    },
-    provide() {},
-  };
-  const config = new Config({
-    a2aEnabled: false,
-    a2aListenPort: 0,
-    publishInstance: false,
-  });
-  const savedWarn = console.warn;
-  const previousHome = process.env.DSH_HOME;
-  const tempHome = mkdtempSync(join(tmpdir(), "dispatch-hub-cancel-"));
-  process.env.DSH_HOME = tempHome;
-  console.warn = () => {};
-  try {
-    await apply(ctx, config);
-  } finally {
-    console.warn = savedWarn;
-  }
-  assert.equal(routes.length, 1, "apply() 必须只注册一个 /x prefix 路由");
-  harness.state.plugin = routes[0].handler;
+  const fixture = await mountPlugin({ api: behaviour, connection: options.connection });
+  assert.equal(fixture.routes.length, 1, "apply() 必须只注册一个 /x prefix 路由");
   return {
-    port: harness.port,
-    state: harness.state,
+    port: fixture.port,
+    state: fixture.state,
     async post(path, body) {
-      const res = await fetch("http://127.0.0.1:" + harness.port + path, {
+      const res = await fetch("http://127.0.0.1:" + fixture.port + path, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body,
@@ -131,21 +53,10 @@ async function mount(behaviour, options = {}) {
       const text = await res.text();
       return { status: res.status, body: text === "" ? null : JSON.parse(text) };
     },
-    async close() {
-      for (const disposer of disposers) {
-        try {
-          await disposer();
-        } catch {
-          // teardown races are not the判据
-        }
-      }
-      await harness.close();
-      if (previousHome === undefined) delete process.env.DSH_HOME;
-      else process.env.DSH_HOME = previousHome;
-      rmSync(tempHome, { recursive: true, force: true });
-    },
+    close: fixture.close,
   };
 }
+
 
 /** 正常答 `session/cancel`（`{ result: { ok, value } }`）。 */
 function cancelOK(req, res) {

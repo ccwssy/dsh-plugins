@@ -152,7 +152,7 @@ function positiveNumber(value, fallback) {
  *   index.js passes its own ctx.effect(() => ctx.webServer.register(...)).
  * @param options.deps     Capabilities owned by index.js — rpc, readHistory,
  *   liveSession, ensureWorkspace, attachSession, setSessionPermission,
- *   isLoopbackHost, readBody, sendJson, pollIntervalMs, maxBodyBytes,
+ *   isTrustedHost, readBody, sendJson, pollIntervalMs, maxBodyBytes,
  *   defaultPermission, cwd, port, protocol.
  * @param options.logger   Sink for warnings; defaults to console.
  * @returns {prefix, taskCount, contextCount} for the health route.
@@ -172,7 +172,7 @@ export function mountA2A(options = {}) {
     "ensureWorkspace",
     "attachSession",
     "setSessionPermission",
-    "isLoopbackHost",
+    "isTrustedHost",
     "readBody",
     "sendJson",
   ];
@@ -706,7 +706,7 @@ export function mountA2A(options = {}) {
 
   const handler = async (req, res) => {
     try {
-      if (!deps.isLoopbackHost(req.headers.host)) {
+      if (!deps.isTrustedHost(req.headers.host)) {
         deps.sendJson(res, 403, { ok: false, error: "forbidden" });
         return;
       }

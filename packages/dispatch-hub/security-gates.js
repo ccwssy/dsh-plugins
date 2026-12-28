@@ -45,6 +45,122 @@ export function isLoopbackHost(host) {
 }
 
 /**
+ * Parse a bare `host[:port]` authority under `scheme`; `undefined` when it does
+ * not parse. Mirrors dsh 0.4's own fence (`dsh-client-connection`), so an entry
+ * is interpreted the way the deployment wrote it.
+ */
+function parseAuthority(authority, scheme) {
+  try {
+    return new URL(scheme + "//" + authority);
+  } catch {
+    return void 0;
+  }
+}
+
+/**
+ * Explicit port written in a trusted entry (never inferred from the raw string:
+ * WHATWG strips a scheme-default port, so `example.org:80` parses to port `""`
+ * under `http:`). dsh's own rule, copied verbatim in behaviour.
+ */
+function explicitPort(entry, url) {
+  if (url.port !== "") return url.port;
+  const alternate = url.protocol === "http:" ? "https:" : "http:";
+  try {
+    return new URL(alternate + "//" + entry).port;
+  } catch {
+    return "";
+  }
+}
+
+/** Hostname a bind address names, without interface zone (`%eth0`). */
+function bindHostname(bindHost) {
+  const text = typeof bindHost === "string" ? bindHost.trim() : "";
+  if (text === "") return void 0;
+  const zone = text.indexOf("%");
+  const address = zone === -1 ? text : text.slice(0, zone);
+  const url = parseAuthority(address.includes(":") ? "[" + address + "]" : address, "http:");
+  return url?.hostname;
+}
+
+/**
+ * Compile the trusted entries into matchable authorities.
+ *
+ * Entries that are not bare `host[:port]` authorities — a path, userinfo, a
+ * padded port — are dropped: dsh refuses such a config at load, and trusting a
+ * rewritten entry (`user@host` → `host`) would authorize more than was written.
+ */
+function compileTrustedEntries(entries, protocol) {
+  const out = [];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const text = typeof entry === "string" ? entry.trim() : "";
+    if (text === "") continue;
+    const url = parseAuthority(text, protocol);
+    if (url === void 0 || url.hostname === "") continue;
+    const port = explicitPort(text, url);
+    const canonical = port === "" ? url.hostname : url.hostname + ":" + port;
+    if (canonical !== text.toLowerCase()) continue;
+    out.push({ url, portless: canonical === url.hostname });
+  }
+  return out;
+}
+
+/**
+ * Build the Host fence: loopback, the listener's bind address, or a
+ * deployment-trusted authority — the same set dsh 0.4's own API Host/Origin
+ * fence accepts (`isTrustedApiRequest` in `dsh-client-connection`).
+ *
+ * Why not loopback only: dsh 0.4 accepts a remote connection whose reverse
+ * proxy preserves the browser's `Host` (`--trusted-host`, nginx
+ * `proxy_set_header Host $http_host`), and its own `/api` surface serves those
+ * requests — but `/x` refused them all with 403, so the Web UI's 5-second
+ * health probe reported "dsh offline" on a host that was online. The fence
+ * stays: anything outside this set is still refused.
+ *
+ * A port-less trusted entry matches that hostname on any port; an entry with a
+ * port matches that exact authority — dsh's rule, so a deployment's configuration
+ * means the same thing on both surfaces.
+ *
+ * @param options.trustedHosts - bare `host[:port]` authorities (from the dsh
+ *   `connection` service; defaults to none).
+ * @param options.bindHost - the listener's bind address (`webServer.host`).
+ * @param options.protocol - the listener protocol (`webServer.protocol`).
+ * @returns `(host) => boolean` for a `Host` header value or bare hostname.
+ */
+export function createHostGate(options = {}) {
+  const protocol = options.protocol === "https:" ? "https:" : "http:";
+  const trusted = compileTrustedEntries(options.trustedHosts, protocol);
+  const bind = bindHostname(options.bindHost);
+  return function isTrustedHost(host) {
+    if (isLoopbackHost(host)) return true;
+    const hostUrl = parseAuthority(String(host ?? ""), protocol);
+    if (hostUrl === void 0) return false;
+    if (bind !== void 0 && hostUrl.hostname === bind) return true;
+    return trusted.some(({ url, portless }) =>
+      portless ? url.hostname === hostUrl.hostname : url.host === hostUrl.host,
+    );
+  };
+}
+
+/**
+ * Build the Host fence from a live dsh plugin context.
+ *
+ * Read on every call rather than captured in `apply()`: the `connection`
+ * service may be provided after this plugin mounts, and cordis has no "service
+ * appeared" hook for a plain read. Fail closed — without a `connection` service
+ * the fence is loopback-only, which is the pre-1.1.4 behaviour.
+ *
+ * @param ctx - a cordis plugin context.
+ * @returns `(host) => boolean`.
+ */
+export function hostGateFromContext(ctx) {
+  return createHostGate({
+    trustedHosts: ctx?.get?.("connection")?.trustedHosts,
+    bindHost: ctx?.webServer?.host,
+    protocol: ctx?.webServer?.protocol,
+  });
+}
+
+/**
  * The "essence" of a `Content-Type` header: everything before the first `;`.
  *
  * This is the value the CORS protocol uses to decide whether a request is a
@@ -122,12 +238,19 @@ export function normalizePrefix(prefix) {
  * requirement. Only POST/PUT/PATCH are content-type-checked, so a `GET` probe is
  * never refused for lacking a body.
  *
+ * `Origin` must name an authority the Host fence trusts too: with a trusted
+ * `Host` (a configured authority behind a reverse proxy), a same-origin
+ * `Origin` (that same authority) is let through while a cross-origin one
+ * (`https://evil.example`) stays 403. Without the third argument the fence is
+ * loopback-only, i.e. the standalone listener's existing behaviour.
+ *
  * @param headers - the request headers (may be absent on a malformed stand-in).
  * @param method - the request method; anything but POST/PUT/PATCH skips the
  *   content-type gate but still passes the Origin/Sec-Fetch-Site gate.
+ * @param isTrustedHost - the Host fence for `Origin` (defaults to loopback).
  * @returns `undefined` when allowed, else `{status, error}` to send.
  */
-export function guardStateChangingRequest(headers, method) {
+export function guardStateChangingRequest(headers, method, isTrustedHost = isLoopbackHost) {
   const source = headers ?? {};
   const verb = String(method ?? "").toUpperCase();
 
@@ -141,7 +264,7 @@ export function guardStateChangingRequest(headers, method) {
     } catch {
       return { status: 403, error: "cross-origin request refused" };
     }
-    if (!isLoopbackHost(host)) return { status: 403, error: "cross-origin request refused" };
+    if (!isTrustedHost(host)) return { status: 403, error: "cross-origin request refused" };
   }
 
   const site = source["sec-fetch-site"];

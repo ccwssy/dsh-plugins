@@ -34,7 +34,7 @@
  *
  * Authentication is a Bearer token (`config.a2aToken`, falling back to
  * `DSH_A2A_TOKEN`). Because the token — not the Host header — carries the
- * access decision, the `isLoopbackHost` dependency is replaced with `() => true`
+ * access decision, the `isTrustedHost` dependency is replaced with `() => true`
  * for this listener: `a2a.js` would otherwise 403 every cross-machine request
  * on `req.headers.host`. `a2a.js` itself is never modified.
  *
@@ -160,7 +160,7 @@ export function rejectForgedRequest(req) {
  * @param options.config  Plugin config (`a2aPrefix`, `a2aListenHost`,
  *   `a2aListenPort`, `a2aToken`, `a2aMaxWaitMs`, …).
  * @param options.deps    Capabilities owned by index.js — the very same object
- *   the host `/a2a` mount uses, except that `isLoopbackHost` is replaced here.
+ *   the host `/a2a` mount uses, except that `isTrustedHost` is replaced here.
  * @param options.logger  Sink for warnings; defaults to console.
  * @param options.approvals The `/approvals` mount point built by
  *   `createApprovalsHost()`. When omitted the prefix is not recognised at all,
@@ -237,7 +237,7 @@ export function startA2AServer(options = {}) {
     ...deps,
     // The token, not the Host header, authorizes this listener. Passing the
     // real loopback test here would 403 every cross-machine call at a2a.js:931.
-    isLoopbackHost: () => true,
+    isTrustedHost: () => true,
     sendJson: deps.sendJson ?? sendJson,
   };
 

@@ -34,11 +34,18 @@
  * /api request. On harnesses whose /api is open on loopback the exchange is
  * skipped and requests go out bare, so the plugin keeps working there too.
  *
- * Loopback requests only (127.0.0.1 / localhost).
+ * Loopback requests, plus the authorities this dsh deployment trusts (the
+ * `connection` service's `trustedHosts` and `webServer.host`; see
+ * `security-gates.js`).
  */
 import z from "@deepseek-ai/schemastery";
 import { pluginVersion } from "./a2a.js";
-import { guardStateChangingRequest, isLoopbackHost } from "./security-gates.js";
+import {
+  createHostGate,
+  guardStateChangingRequest,
+  hostGateFromContext,
+  isLoopbackHost,
+} from "./security-gates.js";
 import {
   SUPPORTED_DSH_RANGE,
   compareVersions,
@@ -346,7 +353,7 @@ export {
  * `"::1"` comparison never matched and an IPv6 loopback visit was 403'd; both
  * spellings are accepted there.
  */
-export { isLoopbackHost };
+export { createHostGate, hostGateFromContext, isLoopbackHost };
 
 /**
  * Reject a state-changing request that a browser could have forged.
@@ -363,10 +370,12 @@ export { isLoopbackHost };
  * A2A listener applies, so the two surfaces cannot drift apart again.
  *
  * @param req - the incoming request.
+ * @param isTrustedHost - the Host fence an `Origin` must also satisfy; defaults
+ *   to loopback-only (the standalone listener's behaviour).
  * @returns `undefined` when allowed, else the HTTP status and message to send.
  */
-export function rejectForeignRequest(req) {
-  return guardStateChangingRequest(req.headers, req.method);
+export function rejectForeignRequest(req, isTrustedHost = isLoopbackHost) {
+  return guardStateChangingRequest(req.headers, req.method, isTrustedHost);
 }
 
 /** Exported so the A2A surface reads bodies with the same limits and errors. */
@@ -647,18 +656,30 @@ export async function apply(ctx, config) {
     allowUnsupported,
   });
 
-  ctx.effect(() =>
-    ctx.webServer.register({
-      kind: "prefix",
-      path: prefix,
-      handler: async (req, res) => {
-        if (!isLoopbackHost(req.headers.host)) {
-          sendJson(res, 403, { ok: false, error: "forbidden" });
-          return;
-        }
-        // Second gate: refuse browser-forged cross-site writes. See
-        // rejectForeignRequest for why the Host check alone is not enough.
-        const foreign = rejectForeignRequest(req);
+  /**
+   * Host fence for `/x`: loopback plus the authorities this dsh deployment
+   * trusts (`connection.trustedHosts`, `webServer.host`). Read per request so a
+   * `connection` service provided after this plugin mounts is still honoured;
+   * without it the fence is loopback-only. Shared with the `/a2a` host mount
+   * through the same `security-gates.js` predicate.
+   */
+  function isTrustedHost(host) {
+    return hostGateFromContext(ctx)(host);
+  }
+
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: "prefix",
+        path: prefix,
+        handler: async (req, res) => {
+          if (!isTrustedHost(req.headers.host)) {
+            sendJson(res, 403, { ok: false, error: "forbidden" });
+            return;
+          }
+          // Second gate: refuse browser-forged cross-site writes. See
+          // rejectForeignRequest for why the Host check alone is not enough.
+          const foreign = rejectForeignRequest(req, isTrustedHost);
         if (foreign !== void 0) {
           sendJson(res, foreign.status, { ok: false, error: foreign.error });
           return;
