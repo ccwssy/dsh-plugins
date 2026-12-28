@@ -2,6 +2,15 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.1.6
+
+**青羽预设的 `tool-jobs` 行加上 `maxConsecutiveWakes: 1`：唤醒上限只作用于青羽会话。**
+
+- `presets/qingyu/agent.cordis.yml`：顶层 `tool-jobs` 行新增 `config: {maxConsecutiveWakes: 1}`。该行是预设自己的插件实例（host 的 `tool-jobs` 行被 Web bundle 禁用、config 到不了插件），所以上限只影响青羽，其他预设的唤醒策略不动。
+- `README.md`：已知限制新增「后台作业唤醒上限」条目。
+- `package.json` / `VERSION` 1.1.5 → 1.1.6（`lib/` 与 persona 不动、无新增依赖）。
+- 回归：`node --test test/` → tests 106 / pass 106 / fail 0；`test/terminal-realm.test.mjs` 的 `tool-jobs` 断言改为 `config.maxConsecutiveWakes === 1`，版本断言同步 1.1.6。
+
 ## v1.1.5
 
 **青羽预设接入 `@deepseek-ai/dsh-tool-terminal`：新增 6 个 `terminal_*` 交互式终端工具（与持久化 shell 同 `isolate.terminals` realm），`terminal_send(run_in_background)` 成为本预设首个后台作业生产者，接回既有 `tool-jobs` 行。**

@@ -72,28 +72,29 @@ test('the terminal guidance section survives the prompt filter', () => {
   assert.deepEqual(sections.map(section => section.name), ['deployment:persona-prefix', 'tool:pty'])
 })
 
-test('the top-level tool-jobs row still collects background terminal jobs without a config', () => {
+test('the top-level tool-jobs row carries a preset-scoped maxConsecutiveWakes cap', () => {
   // `terminal_send(run_in_background: true)` returns a job id from `ctx.jobs`;
   // this row is what the model reads and stops it with (`job_output` /
-  // `job_kill`). An empty config is the official default, including the absence
-  // of a `maxConsecutiveWakes` cap.
+  // `job_kill`). The cap lives on THIS row (the preset's own plugin instance),
+  // because a host-row cap is dropped by the Web bundle's disabled row; it
+  // therefore affects qingyu sessions only.
   const jobs = composition.find(row => row.name === '@deepseek-ai/dsh-tool-jobs')
   assert.ok(jobs, 'the top-level tool-jobs row must stay')
   assert.equal(jobs.id, 'tool-jobs')
-  assert.equal(jobs.config, undefined)
+  assert.deepEqual(jobs.config, { maxConsecutiveWakes: 1 })
   assert.equal(flatten(composition).filter(row => row.name === '@deepseek-ai/dsh-tool-jobs').length, 1)
 })
 
-test('version, changelog and README report 1.1.5 with the terminal capability', () => {
+test('version, changelog and README report 1.1.6 with the wake cap and terminal capability', () => {
   const pkg = JSON.parse(readFileSync(join(here, '../package.json'), 'utf8'))
   const version = readFileSync(join(here, '../VERSION'), 'utf8').trim()
-  assert.equal(pkg.version, '1.1.5')
-  assert.equal(version, '1.1.5')
+  assert.equal(pkg.version, '1.1.6')
+  assert.equal(version, '1.1.6')
 
   const changelog = readFileSync(join(here, '../CHANGELOG.md'), 'utf8')
   const firstVersion = /^##\s+(v\S+)/m.exec(changelog)
   assert.ok(firstVersion, 'CHANGELOG must carry version sections')
-  assert.equal(firstVersion[1], 'v1.1.5')
+  assert.equal(firstVersion[1], 'v1.1.6')
 
   const readme = readFileSync(join(here, '../README.md'), 'utf8')
   assert.match(readme, /terminal_open/)

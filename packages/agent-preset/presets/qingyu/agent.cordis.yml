@@ -301,21 +301,17 @@
 # Without it a `bash` call that returns a background handle is a dead end: the
 # command keeps running and the session has no way to read or stop it.
 #
-# NO `config` HERE, and that is deliberate — but read the consequence before
-# changing it. This row carries the same (empty) config as the official `ptc`
-# row, because `maxConsecutiveWakes` is a deployment policy, not a preset one.
-#
-# The consequence is real and worth knowing: a profile patch that sets
-# `maxConsecutiveWakes` on the HOST `tool-jobs` row has that value dropped,
-# because the Web bundle disables that row and a disabled row's config never
-# reaches the plugin. The session then mounts this row with NO wake cap.
-#
-# `applyPresetOverrides` (lib/index.js) exposes no key for this row, so the
-# preset deliberately does not invent a deployment knob most installs do not
-# need. A deployment that requires the cap adds it by editing this row in its
-# own fork, or by asking for a config key — do not hard-code one here.
+# WAKE CAP: `maxConsecutiveWakes: 1` is set on THIS row, scoped to this preset.
+# A profile patch on the HOST `tool-jobs` row cannot deliver a wake cap — the
+# Web bundle disables that row and a disabled row's config never reaches the
+# plugin. This preset's own row is a separate plugin instance, so the cap
+# affects qingyu sessions only and leaves the other presets' wake policy alone.
+# One consecutive wake lets a background job finish and be read, but not loop
+# `job_wait` forever.
 - id: tool-jobs
   name: '@deepseek-ai/dsh-tool-jobs'
+  config:
+    maxConsecutiveWakes: 1
 
 # ── skills ──────────────────────────────────────────────────────────────────
 

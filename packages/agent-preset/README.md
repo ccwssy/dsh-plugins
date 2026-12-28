@@ -458,6 +458,9 @@ dsh plugin --profile <profile> remove dsh-agent-preset-qingyu
   `typescript-language-server` 找不到它就会拒绝启动。
 - **持久化 shell 是有状态的**：一条命令把 shell 弄死（`exit`、前台死循环、把 PTY 关了）
   会污染同一会话的后续命令。长跑、服务、构建用后台作业，不要在持久 shell 里前台等。
+- **后台作业唤醒上限**（v1.1.6）：青羽预设的顶层 `tool-jobs` 行设了
+  `maxConsecutiveWakes: 1`（只对本预设生效，host 行那个 config 被 Web bundle 丢掉）。
+  后台作业连续唤醒一次后不再自动续跑。
 - **交互式终端的能力边界**（v1.1.5）：交互由模型自己分步 `terminal_send` / `terminal_read`
   驱动（REPL、命令式调试器、`y/N` 确认），**不依赖人喂 stdin**；无人值守任务优先用非交互参数
   （`-y` / `--non-interactive` / `PAGER=cat` / `ssh` key / `sudo -n`）。
