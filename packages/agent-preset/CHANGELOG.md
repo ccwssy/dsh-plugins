@@ -2,6 +2,15 @@
 
 版本号跟随 `package.json` / `VERSION`。用法与安装见 [README.md](README.md)。
 
+## v1.1.4
+
+**工具面新增 `tool-session-query`（dsh 0.4 会话全文搜索实验性只读工具），挂载前提是 profile bundles 含 `@deepseek-ai/dsh-experimental-session-search`。**
+
+- `presets/qingyu/agent.cordis.yml`：`tool-skill` 之后新增 `tool-session-query` 行（`@deepseek-ai/dsh-tool-session-query`），附注释说明五个只读工具与 host 侧 `sessionSearch` 索引来源。
+- `README.md`：工具面表格新增「会话搜索」行。
+- `package.json` / `VERSION` 1.1.3 → 1.1.4（`engines.dsh` 与 peer 范围不变，`lib/` 与 persona 不动）。
+- 回归：本包 `node --test test/`。
+
 ## v1.1.3
 
 **补 npm 仓库元数据：`repository.directory` 指向本 monorepo 子目录，支持按包名 tag 查更新；无代码变动。**

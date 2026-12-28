@@ -33,6 +33,7 @@ shell 持久化跨命令保状态，高扇出工具族按需分页。
 | 后台作业 | 自己声明 `tool-jobs` 行：`job_output` / `job_kill` 等模型侧控制。作业**注册表**留在 host plane，这里只挂控制面。不声明 = `run_in_background` 拉起的命令读不到也停不掉 |
 | 技能 | 自己声明 `skill-filesystem` + `tool-skill` 行。技能**注册表**（`skill`）留在 host plane，本地发现与模型侧加载器归预设。不声明 = 会话没有技能目录 |
 | 目标 | 自己声明 `command-goal` + `tool-goal` 行。goal 服务与轮次驱动留在 host plane，预设只挂 `/goal` 命令和模型侧工具 |
+| 会话搜索 | 自己声明 `tool-session-query` 行（dsh 0.4 实验性只读工具：`session_search` / `session_event_search` / `session_trace` / `session_event_trace` / `session_event_read`）。搜索索引在 host 的 `sessionSearch`（`dsh-base` 自带 `session-search-sqlite`）；profile 的 bundles 还需含 `@deepseek-ai/dsh-experimental-session-search` 才有该工具包可挂，不声明 = 会话不能搜历史 |
 | plan 模式 | 自己声明 `planning` 组（`isolate.planMode`）：`plan-mode` 行。`dsh-plan-mode` 是 Cordis 服务，必须包在 `isolate` 组里，否则 preset registry 直接拒绝挂载 |
 | 压缩 | 自己声明 `compaction` 组（`isolate.compaction` + `toolResultPruner`）：`compaction-basic`、`command-compact`、`tool-result-pruner`。两个都是服务，同样必须进 realm。不声明 = 长会话无法自我压缩 |
 

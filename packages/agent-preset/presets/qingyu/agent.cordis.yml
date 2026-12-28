@@ -320,6 +320,16 @@
 - id: tool-skill
   name: '@deepseek-ai/dsh-tool-skill'
 
+# ── session search（dsh 0.4 会话全文搜索，实验性只读工具）──────────────────
+
+# 五个只读工具（session_search / session_event_search / session_trace /
+# session_event_trace / session_event_read）来自 @deepseek-ai/dsh-tool-session-query，
+# 搜索索引由 host 的 sessionSearch 服务（@deepseek-ai/dsh-session-search-sqlite，
+# dsh-base 自带）提供。启用前提：目标 profile 的 bundles 含
+# @deepseek-ai/dsh-experimental-session-search，否则 host 侧没有该包可挂。
+- id: tool-session-query
+  name: '@deepseek-ai/dsh-tool-session-query'
+
 # ── goals ───────────────────────────────────────────────────────────────────
 
 # The goal SERVICE and its round driver stay in the host plane (the browser
